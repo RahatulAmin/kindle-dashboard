@@ -1,110 +1,231 @@
-# Kindle Dashboard
+# Turn an old Kindle into a personal dashboard
 
-A self-hosted productivity dashboard for Dashboard NAS. Administrators manage tasks, deadlines, weather location, and widgets in React. FastAPI stores data in SQLite and serves a script-free Kindle page with a grayscale Pillow image. The dashboard can share selected data with the Kindle over a trusted LAN.
+Have an old Kindle lying around? This project turns it into a small, always-available desk display. Check your to-do list, see the time and weather, and mark tasks as done directly on the e-ink screen.
 
-## KOReader landscape dashboard
+You manage the dashboard from a web page on your computer or phone. The Kindle connects to a small server on your home Wi-Fi. You do not need an Amazon web browser, a TRMNL subscription, or a public website.
 
-Phase 3A is complete and physically verified on the Kindle Paperwhite 2. The KOReader plugin provides a 1024 × 758 interactive Todo dashboard with Calendar and Pomodoro previews. Use Todo to complete or reopen shared tasks, with updates synchronized to the web administration interface. The existing portrait TRMNL client continues to work.
+![Example Kindle Todo dashboard with the Muse tab](docs/assistant-previews/todo-briefing.png)
 
-Version 0.3.1 adds a Salat times strip above the navigation buttons on Todo, Calendar, and Pomodoro. It shows the five daily prayers and displays Sunrise immediately after Fajr, with all times in AM/PM format. Each prayer is highlighted when it starts. Sunrise is highlighted for 30 minutes, then the highlight clears until Dhuhr. Isha stays highlighted until Fajr. Schedules are fetched from AlAdhan and cached in SQLite for the current and following months, so cached times stay available during an AlAdhan outage. The strip was verified on a physical Kindle.
+## What can it do?
 
-- [Salat times release](https://github.com/RahatulAmin/kindle-dashboard/releases/tag/v0.3.1)
-- [Phase 3A release and verified plugin ZIP](https://github.com/RahatulAmin/kindle-dashboard/releases/tag/v0.3.0)
-- [Project roadmap](IMPLEMENTATION_PLAN.md)
-- [Permanent NAS deployment and backups](docs/DEPLOYMENT.md)
-- [KOReader plugin ZIP, installation and device checklist](docs/PHASE3A.md)
+- **Todo:** create, view, complete and reopen tasks. Changes appear in both the web app and on the Kindle.
+- **Clock and weather:** see the time, date, and local weather.
+- **Prayer times (optional):** display Fajr, Sunrise, Dhuhr, Asr, Maghrib and Isha.
+- **Deadlines:** manage upcoming deadlines in the web app.
+- **Muse (optional):** show a short briefing of up to six priorities. Briefings are published through the optional assistant API; the web app can preview or clear them.
+- **Sleep:** use the physical power button or the on-screen power icon. The selected dashboard page and frontlight return to their previous state when you wake the Kindle.
 
-## Local installation
+The Calendar and Pomodoro tabs are currently previews, not complete calendar or timer applications. An external cloud assistant such as Meta Muse needs an additional connection; none is required for normal dashboard use.
 
-Run on Dashboard NAS as the deployment user using the existing Python 3.12 and Node installations.
+## Before you start
+
+This version has been physically tested on a **Kindle Paperwhite 2 (6th generation, 2013), firmware 5.12.2**, with KOReader. Other Kindles may work, but have not been verified. The landscape layout is 1024 × 758.
+
+You will need:
+
+1. A compatible Kindle that is jailbroken, with KUAL and KOReader installed.
+2. A Linux computer, home server, NAS or Raspberry Pi that can stay powered on. The original setup used Ubuntu with Python 3.12, Node.js, npm and Git. Raspberry Pi and other Linux distributions have not been tested.
+3. Both devices on the same trusted home Wi-Fi or local network.
+4. Internet access when installing dependencies and, optionally, when fetching weather and prayer schedules.
+
+Already have KOReader running? Skip the jailbreak instructions.
+
+If not, first check your Kindle model and firmware, then follow the device-specific [Kindle jailbreaking guide](https://kindlemodding.org/jailbreaking/) and [KOReader installation guide](https://github.com/koreader/koreader/wiki/Installation-on-Kindle-devices). Download a matching KOReader build from its [releases](https://github.com/koreader/koreader/releases). For the tested Paperwhite 2 firmware, choose the compatible `kindlepw2` build. Do not flash unrelated firmware or attempt an incompatible jailbreak. Back up your Kindle files before modifying the device.
+
+> **Current release status:** This guide matches the physically tested v0.4.0 implementation (commit `19a5e0e`). The published stable tag is still [v0.3.1](https://github.com/RahatulAmin/kindle-dashboard/releases/tag/v0.3.1). The commands below select the hardware-tested v0.4.0 code and its matching plugin, rather than an older release. The date, clock, deadline calculations and prayer schedule currently use America/Toronto; general time-zone support still needs work.
+
+## Step 1 — Install the server
+
+Do this on your Linux computer, **not** on the Kindle.
+
+Open a terminal. Make sure these commands report installed versions:
 
 ```bash
-cd /srv/kindle-dashboard/project
-export TMPDIR="$PWD/../tmp"
-export PIP_CACHE_DIR="$PWD/../tmp/kindle-pip-cache"
-export XDG_CACHE_HOME="$PWD/../xdg-cache"
-export npm_config_cache="$PWD/../npm-cache"
-test -e .env || (umask 077 && cp .env.example .env)
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r backend/requirements-dev.txt
-npm --prefix frontend ci
-npm --prefix frontend run typecheck
-npm --prefix frontend run build
-bash scripts/prepare-storage.sh
+git --version
+python3.12 --version
+node --version
+npm --version
 ```
 
-## Migrate and create the administrator
+Install missing tools using the instructions for your Linux distribution. Python 3.12 and Node.js 24 or newer are recommended (the original installation uses Python 3.12 and Node 26).
 
-For an existing installation, make a verified [SQLite backup](docs/DATABASE.md) and stop the application before upgrading. Revision `0002` adds the Phase 2 tables to the existing database. Revision `0003` adds the prayer preferences and monthly schedule cache. The setup command and app startup both apply pending migrations.
+For a new installation, copy and run:
 
 ```bash
-cd /srv/kindle-dashboard/project
+mkdir -p ~/kindle-dashboard
+cd ~/kindle-dashboard
+git clone --branch feature/assistant-integration https://github.com/RahatulAmin/kindle-dashboard.git project
+cd project
+git switch --detach 19a5e0ecfe67537d81c30c801860d33af545b406
+umask 077
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+This installs the Python server and builds the web interface. Docker is not necessary. If you already have this project installed, do not overwrite the existing installation; see the [upgrade and database backup guide](docs/DATABASE.md).
+
+## Step 2 — Tell the dashboard where to run
+
+Still in the project terminal, find your server's local network address:
+
+```bash
+hostname -I
+```
+
+Look for the IPv4 address of the network your Kindle is connected to (for example, `192.168.1.25`). Ignore Docker or VPN addresses. Use your own address, not the example.
+
+Run the following once for a fresh installation. Enter the server's local IPv4 address when prompted. It creates a private configuration file and a random key specifically for your Kindle.
+
+```bash
+umask 077
+read -rp "Server's local IPv4 address: " LAN_IP
+if [ ! -e .env ]; then
+  DEVICE_KEY=$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')
+  cat > .env <<EOF
+APP_HOST=$LAN_IP
+APP_PORT=8765
+ADMIN_COOKIE_SECURE=false
+TRMNL_ACCESS_TOKEN=$DEVICE_KEY
+EOF
+  unset DEVICE_KEY
+else
+  echo "Your .env already exists. Keep it and review its settings."
+fi
+```
+
+**Security:** This is a simple trusted-home-network configuration. It uses HTTP, so anyone who can observe or interfere with network traffic could see credentials and dashboard data. Keep the service off public Wi-Fi and the internet. Do not forward port 8765 on your router. For secure remote administration use HTTPS and keep `ADMIN_COOKIE_SECURE=true`. More details are in the [security guide](docs/SECURITY.md).
+
+Your settings and database stay on your own computer. The default data and log folders are siblings of the project directory. Do not upload your private `.env`, database or backup files to GitHub.
+
+## Step 3 — Create your account and start the dashboard
+
+Run:
+
+```bash
 bash scripts/prepare-storage.sh
 umask 077
 PYTHONPATH=backend .venv/bin/python -m app.setup_admin admin
 ```
 
-Choose your own username in place of `admin` and enter a unique password of at least 12 characters at the prompt. This is a one-time terminal setup. Sign in through the admin page afterward. Keep the SQLite database, sidecar files, and backups readable only by trusted NAS users and the app's UID. Review existing file permissions when upgrading an older installation.
+Choose a unique password with at least 12 characters. You will be asked to type it twice. The username in this example is `admin`; you can choose a different one. This step is only needed once.
 
-## Run locally
-
-Start the application in the foreground.
+Now start the dashboard:
 
 ```bash
-cd /srv/kindle-dashboard/project
-umask 077
-bash scripts/prepare-storage.sh && PYTHONPATH=backend .venv/bin/python -m app
+PYTHONPATH=backend .venv/bin/python -m app
 ```
 
-Press **Ctrl+C** in the server terminal to stop it.
+Leave this terminal running. Open a browser on your computer or phone and go to:
 
-| Page | Local URL |
+```text
+http://YOUR_SERVER_IP:8765/
+```
+
+Replace `YOUR_SERVER_IP` with the address you identified in Step 2, then sign in.
+
+- In **Settings**, enable **Show dashboard data on the Kindle page** and save.
+- In **Tasks**, create a first task with **Show on Kindle** selected.
+- In **Widgets**, enable the tasks you want to display. Configure weather and prayer-time location if desired.
+
+The dashboard is now running. If you stop the server with Ctrl+C, the Kindle will keep its last good image but cannot receive updates until the server is started again.
+
+## Step 4 — Install the Kindle dashboard plugin
+
+The Kindle should already be able to launch KOReader.
+
+1. Exit KOReader.
+2. Connect the Kindle to your computer using USB.
+3. [Download the matching Muse landscape plugin ZIP](https://github.com/RahatulAmin/kindle-dashboard/raw/19a5e0ecfe67537d81c30c801860d33af545b406/kindle-koreader/trmnl-landscape-muse.zip).
+4. Extract the ZIP and copy the included `trmnl.koplugin` folder into `koreader/plugins/` on the Kindle. If you already have a TRMNL plugin, back it up outside that directory first, including any `apikey.txt` and your TRMNL settings.
+5. Check the file structure:
+
+```text
+Kindle USB drive/
+  koreader/
+    plugins/
+      trmnl.koplugin/
+        main.lua
+        _meta.lua
+        landscape.lua
+        sleep.lua
+        sleep.png
+        LICENSE
+```
+
+6. Safely eject the Kindle, then open KOReader through KUAL.
+
+You do **not** need the experimental full-screen KUAL extension stored in this repository. The recommended dashboard runs inside KOReader.
+
+## Step 5 — Connect the Kindle to your server
+
+In a **private** terminal on the server, from the project directory, retrieve your device key:
+
+```bash
+grep '^TRMNL_ACCESS_TOKEN=' .env
+```
+
+Do not share that value. On the Kindle, open **Tools → TRMNL Display → Configure TRMNL** and enter:
+
+| Setting | What to enter |
 | --- | --- |
-| Administration overview | http://127.0.0.1:8765/ |
-| Health | http://127.0.0.1:8765/api/v1/health |
-| Kindle display | http://127.0.0.1:8765/kindle |
-| Kindle browser diagnostic | http://127.0.0.1:8765/kindle/test |
+| Base URL | `http://YOUR_SERVER_IP:8765` |
+| API Key | The value of `TRMNL_ACCESS_TOKEN` (without the variable name) |
+| MAC address header name | ID |
+| MAC address | Leave blank |
 
-The admin cookie defaults to Secure and should be used over trusted HTTPS. If you need to sign in from another device over trusted-LAN plain HTTP, explicitly set `ADMIN_COOKIE_SECURE=false` in `.env` and restart. HTTP exposes the password and session to anyone who can observe or manipulate LAN traffic. Keep the app off the public internet and prefer administering over HTTPS or locally on Dashboard NAS. The Kindle display and diagnostic can use LAN HTTP independently of administrator sign-in.
+If a file named `apikey.txt` is already in the plugin folder, it takes precedence over the key entered in KOReader. Back up and remove that old file if you use the settings dialog.
 
-For controlled LAN testing, set `APP_HOST` in `.env` to Dashboard NAS’s specific trusted LAN IPv4 address and restart. Replace `127.0.0.1` in the URLs with that address. Keep the port off public reverse proxies and router port forwarding. Return to loopback when LAN testing ends. The Vite dev server uses loopback and proxies to the configured backend. With the backend running, start it with `npm --prefix frontend run dev`.
+Leave KOReader's **Keep alive** feature disabled, so physical sleep and wake can work. If you want the dashboard to stay awake until you press Power, disable automatic suspension in **Settings → Device** if available in your KOReader build.
 
-## Use the dashboard
+Choose **Start interactive landscape dashboard** from the TRMNL Display menu.
 
-- **Tasks** supports manual position, priority, due date and title sorting, plus status and text filtering.
-- **Deadlines** lists chronological entries. Same-day timed entries precede date-only entries. Countdown is the number of calendar days from today in America/Toronto.
-- **Settings** controls the dashboard title, refresh interval, weather location and Kindle sharing. When sharing is enabled, anyone who can reach the Kindle page can see the selected widget content. The browser diagnostic continues to show its separate test image.
-- **Prayer Times** lets you choose the location, calculation method, Standard or Hanafi Asr, high-latitude rule, and per-prayer adjustments. The dashboard uses America/Toronto time. The strip is disabled by default. To enable it, select an Asr convention, check **Show prayer times on the Kindle**, and save. Use **Refresh schedules** to fetch updated times on demand.
-- **Widgets** controls visibility and order. Tasks and deadlines accept item limits and share the available image space. Pomodoro and NAS status preferences are reserved for later phases.
-- **Weather** defaults to Montréal and caches Open-Meteo conditions for 15 minutes in memory. A failed refresh displays the last successful snapshot if available and retries after one minute. The cache resets on app restart.
+That's it! An automatic refresh occurs approximately every 30 seconds. Try checking off your sample task, then look at the web admin to see the change. Long-press the dashboard to exit. Press the power button to sleep or wake.
 
-## Native Kindle preview via KUAL
+## Optional features
 
-The Phase 2.5B KUAL extension starts in one-shot preview mode. Full-screen mode requires a power-button rehearsal on the current boot and a separate manual opt-in. Download the [KUAL ZIP](kindle-native/rahat-dashboard.zip) and follow the [installation, physical verification, and recovery guide](kindle-native/rahat-dashboard/README.md). The package defaults to the verified Dashboard NAS address `192.0.2.10:8765`.
+**Prayer times:** Use the web admin's Prayer Times page to choose your location and Asr convention. Enable the strip and save. Prayer-time data comes from AlAdhan. Weather data comes from Open-Meteo. Location requests go to these services; the dashboard does not require an account with either service. Note the current America/Toronto limitation above.
 
-## Compose deployment
+**Muse:** Enable Briefing in Widgets. The Muse tab stays empty until a briefing is published through the optional [assistant API](docs/ASSISTANT_API.md). The admin's Briefing page can preview or clear it. A hosted Muse account cannot connect directly to your private IP address; the cloud relay is not part of this release.
 
-**Deferred on Dashboard NAS.** The daemon uses the system partition and the inspection found 4.0 GB free. Before building, check `df -h / /srv`, the Docker data root and its mount, and the port. Build only when storage conditions safely permit it.
+**Run automatically after reboot:** For an always-on Linux server with a separate mounted data drive, follow the [systemd service and automatic backup guide](docs/DEPLOYMENT.md). Its mount preflight is specific to that type of installation. If your project is on your Linux system drive, don't copy the mount-specific systemd unit unchanged. For now the foreground command in Step 3 works on either type of installation.
+
+## If something doesn't work
+
+| Problem | What to check |
+| --- | --- |
+| Web page will not open | Is the server running? Is the address and port correct? Try the health page at `http://YOUR_SERVER_IP:8765/api/v1/health`. |
+| Login does not persist | If you deliberately chose trusted-LAN HTTP, ensure `ADMIN_COOKIE_SECURE=false` in the private server configuration. Restart the app after changes. For HTTPS use the secure setting instead. |
+| Kindle cannot reach server | Both devices must be on the same private network. Check the server IP, firewall and Wi-Fi. The Base URL starts with `http://` for this setup; do not use a public URL. |
+| Unauthorized / 401 | Use the Kindle device key, not the admin password or an assistant API token. Check whether an old `apikey.txt` is overriding the settings. |
+| No tasks | Enable sharing in Settings and tasks in Widgets. Mark each intended task Show on Kindle. |
+| Plugin doesn't appear | Verify the folder structure, close and restart KOReader, and check you're using a compatible KOReader build. |
+| Power or wake is not working | Keep alive must be off. Test sleep in KOReader outside the dashboard. Look for `TRMNL landscape:` lines in `koreader/crash.log`. |
+| Weather or prayer times unavailable | Check internet access and location settings. The dashboard uses available cached data during service outages. |
+
+For a basic LAN connection test without the plugin, visit `http://YOUR_SERVER_IP:8765/kindle/test` in a browser. Do not post private credentials, task details or complete configuration files when reporting a problem.
+
+## Backups and updates
+
+Back up your database before updating the app. From the same project directory, using the same configuration:
 
 ```bash
-cd /srv/kindle-dashboard/project
-bash scripts/prepare-storage.sh
-docker compose config --quiet
-docker compose up --build -d --wait
-docker compose ps
+umask 077
+PYTHONPATH=backend .venv/bin/python -m app.backup_database --snapshot
 ```
 
-Compose uses host networking so the server binds directly to the configured address. This preserves loopback-only access on the installed Docker 27 engine and creates no project bridge network. Use a specific LAN IPv4 address when enabling LAN access.
+The [database guide](docs/DATABASE.md) explains how to restore a backup. Automatic startup and scheduled backups are optional.
 
-Stop the project with `docker compose stop` from the same checkout. The app runs as UID/GID 1000 by default. Set `APP_UID` and `APP_GID` to the numeric owner of the mount directories if needed. Prepare the directories as that owner and grant it directory write access for SQLite journals, media and rotating logs. The database must be inside `PERSISTENT_DATA_DIR`. Keep data and log directories under the the data volume project storage root. Compose writes application logs to `LOG_DIR/dashboard.jsonl` with rotation and disables Docker's persistent log driver. For local runs, choose stdout or rotating files with `LOG_DESTINATION`.
+## More documentation
 
-## Maintenance
+- [Project roadmap](IMPLEMENTATION_PLAN.md)
+- [Kindle compatibility and earlier experiments](KINDLE_COMPATIBILITY.md)
+- [Server deployment and backup setup](docs/DEPLOYMENT.md)
+- [Assistant API](docs/ASSISTANT_API.md)
+- [Technical verification](docs/VERIFICATION.md)
+- [Security](docs/SECURITY.md)
 
-- [Environment and storage assessment](docs/ENVIRONMENT.md)
-- [Database migrations and backups](docs/DATABASE.md)
-- [External assistant API and Muse Briefing](docs/ASSISTANT_API.md)
-- [Security architecture](docs/SECURITY.md)
-- [Verification results](docs/VERIFICATION.md)
-- [Kindle compatibility and physical test procedure](KINDLE_COMPATIBILITY.md)
-- [Implementation plan](IMPLEMENTATION_PLAN.md)
-- [Requirements checklist](REQUIREMENTS_CHECKLIST.md)
+## Credits
+
+Built with FastAPI, React, SQLite and Pillow, and the [TRMNL plugin for KOReader](https://github.com/usetrmnl/trmnl-koreader). The bundled upstream plugin includes its [MIT license](kindle-koreader/upstream/LICENSE). The bundled Noto Sans font includes its [SIL Open Font License](backend/app/rendering/fonts/OFL.txt). The project does not have a top-level software license yet.
