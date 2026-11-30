@@ -31,3 +31,10 @@ id_ed25519*
 **/trmnl.lua
 /kindle-native/rahat-dashboard/extensions/
 /kindle-native/rahat-dashboard[0-9]*/
+
+# Local Cloudflare bindings, credentials, and state
+/.wrangler/
+/integration/muse/worker/wrangler.jsonc
+/integration/muse/worker/.dev.vars*
+/integration/muse/worker/.wrangler/
+/integration/muse/config.json

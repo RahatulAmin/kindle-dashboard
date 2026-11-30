@@ -1,0 +1,7 @@
+{
+  "relay_url": "https://kindle-muse-relay.your-subdomain.workers.dev",
+  "dashboard_url": "http://127.0.0.1:8766",
+  "poller_token": "REPLACE_WITH_DISTINCT_RELAY_POLLER_TOKEN",
+  "dashboard_token": "REPLACE_WITH_NAS_ONLY_DASHBOARD_TOKEN",
+  "state_dir": "/home/YOUR_USER/.local/state/kindle-muse-staging"
+}

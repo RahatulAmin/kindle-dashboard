@@ -1,0 +1,17 @@
+[Unit]
+Description=Outbound Kindle Dashboard Muse relay poller
+After=network-online.target
+
+[Service]
+Type=exec
+WorkingDirectory=@REPO@
+ExecStart=/usr/bin/python3 @REPO@/integration/muse/poller.py --config @STATE@/config.json
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=12
+
+[Install]
+WantedBy=default.target

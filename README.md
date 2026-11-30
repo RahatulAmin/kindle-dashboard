@@ -16,7 +16,7 @@ You manage the dashboard from a web page on your computer or phone. The Kindle c
 - **Muse (optional):** show a short briefing of up to six priorities. Briefings are published through the optional assistant API; the web app can preview or clear them.
 - **Sleep:** use the physical power button or the on-screen power icon. The selected dashboard page and frontlight return to their previous state when you wake the Kindle.
 
-The Calendar and Pomodoro tabs are currently previews, not complete calendar or timer applications. An external cloud assistant such as Meta Muse needs an additional connection; none is required for normal dashboard use.
+Calendar shows a read-only agenda of upcoming Kindle-visible deadlines. A monthly view and the Pomodoro timer remain previews. A Meta Muse account and cloud relay are optional.
 
 ## Before you start
 
@@ -33,7 +33,7 @@ Already have KOReader running? Skip the jailbreak instructions.
 
 If not, first check your Kindle model and firmware, then follow the device-specific [Kindle jailbreaking guide](https://kindlemodding.org/jailbreaking/) and [KOReader installation guide](https://github.com/koreader/koreader/wiki/Installation-on-Kindle-devices). Download a matching KOReader build from its [releases](https://github.com/koreader/koreader/releases). For the tested Paperwhite 2 firmware, choose the compatible `kindlepw2` build. Do not flash unrelated firmware or attempt an incompatible jailbreak. Back up your Kindle files before modifying the device.
 
-This guide is for v0.4.0. See the [release notes](docs/RELEASE-v0.4.0.md) for the hardware test scope and experimental features.
+This guide describes the v0.5.0 candidate. The [release notes](docs/RELEASE-v0.5.0.md) track staging acceptance and compatibility.
 
 ## Step 1 — Install the server
 
@@ -55,7 +55,7 @@ For a new installation, copy and run:
 ```bash
 mkdir -p ~/kindle-dashboard
 cd ~/kindle-dashboard
-git clone --branch v0.4.0 https://github.com/RahatulAmin/kindle-dashboard.git project
+git clone --branch v0.5.0 https://github.com/RahatulAmin/kindle-dashboard.git project
 cd project
 umask 077
 python3.12 -m venv .venv
@@ -64,7 +64,7 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 ```
 
-For the release candidate before the stable tag is published, use `--branch release/v0.4.0` in the clone command.
+The v0.5.0 tag will be available after publication. The previous stable release is v0.4.0.
 
 This installs the Python server and builds the web interface. Docker is not necessary. If you already have this project installed, do not overwrite the existing installation; see the [upgrade and database backup guide](docs/DATABASE.md).
 
@@ -139,7 +139,7 @@ The Kindle should already be able to launch KOReader.
 
 1. Exit KOReader.
 2. Connect the Kindle to your computer using USB.
-3. [Download the v0.4.0 Paperwhite 2 installation ZIP](kindle-koreader/kindle-dashboard-pw2-v0.4.0.zip).
+3. [Download the v0.5.0 Paperwhite 2 installation ZIP](kindle-koreader/kindle-dashboard-pw2-v0.5.0.zip).
 4. Extract it on your computer. Copy the extracted `koreader/plugins/trmnl.koplugin/` folder into `koreader/plugins/` on the Kindle. If you already have a TRMNL plugin, back it up outside that directory first, including any `apikey.txt` and your TRMNL settings.
 5. Check the file structure:
 
@@ -222,7 +222,16 @@ KOReader's built-in SSH server can read the launcher log over your trusted home 
 
 **Prayer times:** Use the web admin's Prayer Times page to choose your location and Asr convention. Enable the strip and save. Prayer-time data comes from AlAdhan. Weather data comes from Open-Meteo. Location requests go to these services; the dashboard does not require an account with either service. Set the dashboard timezone to match your prayer location. The timezone also controls the clock, local dates and deadline countdowns.
 
-**Muse:** Enable Briefing in Widgets. The Muse tab stays empty until a briefing is published through the optional [assistant API](docs/ASSISTANT_API.md). The admin's Briefing page can preview or clear it. A hosted Muse account cannot connect directly to your private IP address. A Cloudflare relay is optional and outside this setup. Local use needs neither Cloudflare nor an assistant account.
+**Muse:** Enable Briefing in Widgets. The Muse tab stays empty until a briefing is published through the optional [assistant API](docs/ASSISTANT_API.md). The admin's Briefing page can preview or clear it. A hosted Muse account cannot connect directly to your private IP address. The optional setup below connects your own Muse account through a Cloudflare relay.
+
+### Connect your own Meta Muse account
+
+You can use the dashboard entirely on your home network. If your Muse account supports Custom Connectors and you want Muse to read or update your tasks, deadlines, or briefing, you can connect it through your own Cloudflare Worker.
+
+1. Start with a staging dashboard and synthetic data. Follow the [relay setup guide](docs/MUSE_CONNECTOR.md) to create your Worker, its D1 queue, and a small poller on the computer running the dashboard. The poller makes an outbound connection. Your dashboard remains on your private network.
+2. Open Muse and paste the [connector setup prompt](docs/MUSE_CONNECTOR_PROMPT.md) with your Worker's HTTPS address. Add the **Muse relay token** through the connector's credential field. Keep the poller token, dashboard API token, and Kindle key private.
+3. Ask Muse to list staging tasks. Then ask it to make one explicit change to a test task and confirm it in the web dashboard. Enable **Briefing** in the dashboard Widgets settings to show published priorities and their count on the Kindle.
+4. Once staging works, use the [production and rollback procedure](docs/MUSE_CONNECTOR.md#production-deployment-after-staging-acceptance) with fresh credentials. To stop the integration, disconnect the custom connector and stop its poller. [Meta's connector help](https://www.meta.com/help/superintelligence/1687253048996149/)
 
 **Run automatically after reboot:** Follow the optional [systemd setup](docs/DEPLOYMENT.md) on Linux. The same checkout can live on your system drive or an external drive.
 

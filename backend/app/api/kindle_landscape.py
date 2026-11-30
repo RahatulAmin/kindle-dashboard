@@ -15,9 +15,9 @@ from sqlalchemy import func, select
 
 from app.api.kindle_display import require_device
 from app.models.assistant import Briefing
-from app.models.dashboard import Task
+from app.models.dashboard import Deadline, Task
 from app.rendering.kindle import NO_CACHE
-from app.rendering.landscape import TaskRow, render_landscape
+from app.rendering.landscape import DeadlineRow, TaskRow, render_landscape
 from app.rendering.landscape_layout import (
     HEIGHT, MUSE_TABS, POWER_BOX, TABS, WIDTH, Page, muse_pagination, pagination_controls, row_box, tab_box, task_page_size,
 )
@@ -25,7 +25,7 @@ from app.rendering.muse import layout_briefing
 from app.schemas.assistant import BriefingOutput
 from app.schemas.dashboard import InputModel
 from app.services.auth import DB
-from app.services.dashboard import preferences, task_query
+from app.services.dashboard import deadline_query, preferences, task_query
 from app.services.prayer_times import prayer_day, prayer_preferences
 from app.services.weather import Weather
 
@@ -96,7 +96,7 @@ def landscape_frame(request: Request, db: DB, background: BackgroundTasks, page:
     ]
     if expanded:
         regions.append({**asdict(POWER_BOX), "action": "suspend"})
-    tasks = []
+    tasks, deadlines = [], []
     page_count, page_number = 1, 1
     if page == "todo" and todo_enabled(config):
         visible = Task.kindle_visible.is_(True)
@@ -110,6 +110,18 @@ def landscape_frame(request: Request, db: DB, background: BackgroundTasks, page:
                 **asdict(row_box(index)), "action": "complete", "task_id": task.id,
                 "completed": not task.completed, "capability": capability(key, task, frame_id, expires),
             })
+        for target, hit, _, _ in pagination_controls(page_number, page_count, salat.enabled):
+            regions.append({**asdict(hit), "action": "navigate", "page": page, "number": target})
+    if page == "calendar" and expanded and any(
+        widget.key == "deadlines" and widget.visible for widget in config.widgets
+    ):
+        visible = (Deadline.kindle_visible.is_(True), Deadline.archived.is_(False),
+                   Deadline.completed.is_(False), Deadline.due_date >= now.date())
+        count = db.scalar(select(func.count()).select_from(Deadline).where(*visible))
+        page_count = max(1, (count + page_size - 1) // page_size)
+        page_number = min(number, page_count)
+        query = deadline_query().where(*visible).offset((page_number - 1) * page_size).limit(page_size)
+        deadlines = [DeadlineRow(item.title, item.due_date, item.due_time) for item in db.scalars(query)]
         for target, hit, _, _ in pagination_controls(page_number, page_count, salat.enabled):
             regions.append({**asdict(hit), "action": "navigate", "page": page, "number": target})
     briefing = None
@@ -132,7 +144,7 @@ def landscape_frame(request: Request, db: DB, background: BackgroundTasks, page:
         weather = request.app.state.weather.get(config.weather)
     png = render_landscape(page, now, config.weather.name, weather, tasks,
                            page_number, page_count, battery=battery, wifi=wifi == "connected",
-                           prayers=prayers, briefing=briefing, expanded=expanded, muse_layout=muse_layout)
+                           prayers=prayers, deadlines=deadlines, briefing=briefing, expanded=expanded, muse_layout=muse_layout)
     return JSONResponse({
         "filename": f"landscape-{frame_id}.png", "width": WIDTH, "height": HEIGHT,
         "refresh_rate": REFRESH_SECONDS, "page": page, "number": page_number,

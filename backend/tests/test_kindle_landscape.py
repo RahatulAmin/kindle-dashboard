@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.api import kindle_landscape
 from app.core.config import ROOT, Settings
 from app.main import create_app
-from app.models.dashboard import Task
+from app.models.dashboard import Deadline, Task
 from app.rendering.dashboard import fit_line
 from app.rendering.landscape import clock_size, date_clock, render_landscape, temperature
 from app.rendering.landscape_layout import (
@@ -338,3 +338,35 @@ def test_pagination_footer_has_clearance_and_tap_padding():
         assert preview.getpixel((center, visible.y + 1)) == 255
         assert preview.getpixel((center, hit.y)) == 255
     assert controls[1][1].x - controls[0][1].bounds[2] > 150
+
+
+def test_expanded_calendar_shows_only_upcoming_shared_deadlines(dashboard, monkeypatch):
+    renderer = kindle_landscape.render_landscape
+    rendered = []
+
+    def capture(*args, **kwargs):
+        rendered.append(kwargs["deadlines"])
+        return renderer(*args, **kwargs)
+
+    monkeypatch.setattr(kindle_landscape, "render_landscape", capture)
+    with dashboard.app.state.database.sessions() as db:
+        for title, due, fields in (
+            ("Visible event", date(2099, 12, 2), {}),
+            ("Hidden event", date(2099, 12, 3), {"kindle_visible": False}),
+            ("Archived event", date(2099, 12, 3), {"archived": True}),
+            ("Finished event", date(2099, 12, 3), {"completed": True}),
+            ("Past event", date(2000, 12, 3), {}),
+        ):
+            db.add(Deadline(title=title, due_date=due, description="", priority="normal",
+                            **({"kindle_visible": True, "archived": False, "completed": False} | fields)))
+        db.commit()
+    result = dashboard.get(FRAME, params={"page": "calendar", "ui": "2"}, headers=HEADERS)
+    assert result.status_code == 200
+    assert [row.title for row in rendered[-1]] == ["Visible event"]
+    assert not tasks(result.json())
+    with dashboard.app.state.database.sessions() as db:
+        settings = Preferences(kindle_data_enabled=True)
+        next(widget for widget in settings.widgets if widget.key == "deadlines").visible = False
+        save_preferences(db, settings)
+    assert dashboard.get(FRAME, params={"page": "calendar", "ui": "2"}, headers=HEADERS).status_code == 200
+    assert rendered[-1] == []

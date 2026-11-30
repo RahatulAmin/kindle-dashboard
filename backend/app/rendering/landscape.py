@@ -1,6 +1,6 @@
 from calendar import day_name, month_abbr
 from dataclasses import dataclass
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime, time, tzinfo
 from io import BytesIO
 import unicodedata
 
@@ -31,6 +31,13 @@ class TaskRow:
     completed: bool = False
     priority: str = "normal"
     due_date: date | None = None
+
+
+@dataclass(frozen=True)
+class DeadlineRow:
+    title: str
+    due_date: date
+    due_time: time | None
 
 
 def date_clock(now: datetime, timezone: tzinfo = TORONTO) -> tuple[str, str, str, str, str]:
@@ -177,6 +184,26 @@ def todo(draw, tasks, page_number, page_count, prayer_strip):
         draw.line((LEFT, box.y+box.h-1, RIGHT, box.y+box.h-1), fill=RULE)
     if not tasks:
         label(draw, (MAIN_CENTER, 344), "No tasks to display", 30, "Medium", anchor="ms")
+    draw_pagination(draw, page_number, page_count, prayer_strip)
+
+
+def calendar_agenda(draw, deadlines, page_number, page_count, prayer_strip):
+    for index, deadline in enumerate(deadlines):
+        box = row_box(index)
+        y = box.y + 31
+        title = fit_line(draw, unicodedata.normalize("NFC", deadline.title), font(24, "Medium"), RIGHT - LEFT)
+        details = f"{month_abbr[deadline.due_date.month]} {deadline.due_date.day}, {deadline.due_date.year}"
+        if deadline.due_time is not None:
+            details += f" · {deadline.due_time:%H:%M}"
+        label(draw, (LEFT, y), title, 24, "Medium")
+        label(draw, (LEFT, y + 24), details, 17, fill=SECONDARY)
+        draw.line((LEFT, box.y+box.h-1, RIGHT, box.y+box.h-1), fill=RULE)
+    if not deadlines:
+        label(draw, (MAIN_CENTER, 344), "No upcoming deadlines", 30, "Medium", anchor="ms")
+    draw_pagination(draw, page_number, page_count, prayer_strip)
+
+
+def draw_pagination(draw, page_number, page_count, prayer_strip):
     if page_count > 1:
         label(draw, (MAIN_CENTER, 626 - (NAV_Y - PRAYER_Y if prayer_strip else 0)), f"{page_number} of {page_count}", 18,
               "Medium", SECONDARY, "ms")
@@ -269,7 +296,8 @@ def draw_navigation(image, draw, page: Page, expanded: bool, priorities: int):
 def render_landscape(page: Page, now: datetime, location: str, weather: Weather,
                      tasks: list[TaskRow] | None = None, page_number: int = 1,
                      page_count: int = 1, *, battery: int | None = None, wifi: bool = False,
-                     prayers: PrayerDay | None = None, briefing: BriefingOutput | None = None,
+                     prayers: PrayerDay | None = None, deadlines: list[DeadlineRow] | None = None,
+                     briefing: BriefingOutput | None = None,
                      expanded: bool = False, muse_layout: MuseLayout | None = None) -> bytes:
     image = Image.new("L", (WIDTH, HEIGHT), 255)
     draw = ImageDraw.Draw(image)
@@ -282,6 +310,8 @@ def render_landscape(page: Page, now: datetime, location: str, weather: Weather,
         draw_muse(image, draw, layout, min(page_number, len(layout.pages)), prayers is not None)
     elif page == "todo":
         todo(draw, tasks or [], page_number, page_count, prayers is not None)
+    elif page == "calendar" and expanded:
+        calendar_agenda(draw, deadlines or [], page_number, page_count, prayers is not None)
     elif page == "calendar":
         icon(draw, "calendar", MAIN_CENTER, 282)
         label(draw, (MAIN_CENTER, 354), "Calendar preview", 34, "Bold", anchor="ms")
