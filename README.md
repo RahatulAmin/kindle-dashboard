@@ -196,27 +196,27 @@ Use these steps on the verified Paperwhite 2 setup with working MRPI and MKK.
 3. Safely eject the Kindle. Enter `;log mrpi` in Kindle Home search and wait for the installer to finish. Restart the Kindle normally.
 4. In your Kindle library, open **Kindle Dashboard**. Long-press the dashboard to exit the booklet session. To remove the Home entry, follow the [rollback instructions](docs/PHASE3D.md#rollback).
 
-### Optional SSH diagnostics
+### Optional Wi-Fi SSH diagnostics
 
-You can install and run the dashboard over USB without SSH. For a failed Home launch, try the included USB log exporter first. If you prefer SSH, use the compatible USBNetwork package and its README to install it and configure key authentication. Use USB networking for diagnostics and keep Wi-Fi SSH and automatic startup disabled. [USBNetwork downloads and documentation](https://www.mobileread.com/forums/showthread.php?t=225030)
+KOReader's built-in SSH server can read the launcher log over your trusted home Wi-Fi. The USB log exporter is also available if you prefer to skip SSH. [KOReader SSH plugin](https://github.com/koreader/koreader/blob/master/plugins/SSH.koplugin/main.lua)
 
-1. On your computer, generate a dedicated key. Choose a passphrase when prompted.
+1. On your computer, create a dedicated SSH key. Choose a passphrase when prompted.
 
    ```bash
    ssh-keygen -t ed25519 -f ~/.ssh/your_kindle_key
    ```
 
-2. In USB storage mode, add the contents of `your_kindle_key.pub` as a new line in the Kindle's `usbnet/etc/authorized_keys`. Keep the private key on your computer. Check the USBNetwork README for key support on your installed version.
-3. Eject the Kindle and enable USB networking as described in the package README. Configure your computer's new USB network adapter for the package's subnet. With the standard Paperwhite USBNetwork defaults, use `192.168.15.201/24` for the computer and `192.168.15.244` for the Kindle.
-4. Connect using your configured address and port. Verify the Kindle's host key before accepting it. Here is a log check for the default USB address and port.
+2. Connect the Kindle in USB storage mode. On the Kindle drive, create `koreader/settings/SSH/` if needed. Append the single line from `~/.ssh/your_kindle_key.pub` on your computer to `koreader/settings/SSH/authorized_keys` on the Kindle. Keep the private key on your computer.
+3. Eject the Kindle and open normal KOReader. Connect it to the same trusted Wi-Fi network as your computer. In KOReader's top menu, open **Settings → Network → SSH server**. Enable **Login with key only**, leave passwordless login and automatic startup disabled, then turn on the SSH server. Note the Kindle's Wi-Fi IP address and SSH port, which defaults to `2222`. If the menu layout differs, look for **SSH server** under the network settings.
+4. Replace `YOUR_KINDLE_IP` with the Kindle's Wi-Fi address and use the port shown by KOReader. Verify the Kindle's SSH host key before accepting it.
 
    ```bash
-   ssh -o PasswordAuthentication=no -o IdentitiesOnly=yes \
-     -i ~/.ssh/your_kindle_key root@192.168.15.244 \
+   ssh -o PasswordAuthentication=no -o IdentitiesOnly=yes -p 2222 \
+     -i ~/.ssh/your_kindle_key root@YOUR_KINDLE_IP \
      'tail -n 40 /var/tmp/kindle-dashboard.log'
    ```
 
-5. When done, turn off USB networking to return the Kindle to USB storage mode.
+5. Turn off the SSH server in KOReader when finished. Keep the port off the public internet.
 
 ## Optional features
 

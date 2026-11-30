@@ -6,7 +6,8 @@ Open the interactive dashboard directly from the Kindle library on the tested Pa
 - The hardware power button and on-screen power control support sleep and wake. The booklet restores KOReader's previous power settings on exit.
 - Set your timezone in web Settings. The clock, deadlines and prayer schedule use it.
 - New Linux installs default to project-local data and log directories. Keep your existing paths when upgrading and [back up SQLite first](DATABASE.md).
-- The bundle includes a rollback installer and an optional USB log exporter for Home startup diagnostics.
+- The bundle includes a rollback installer and an optional USB log exporter for Home startup diagnostics. KOReader’s built-in Wi-Fi SSH server is also supported for this check.
+- The Muse tab uses project-created replacement artwork.
 
 ## Install
 
