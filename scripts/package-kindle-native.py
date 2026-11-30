@@ -15,6 +15,7 @@ FILES = (
 def package() -> Path:
     destination = NATIVE / f"{EXTENSION}.zip"
     payload = {name: (NATIVE / EXTENSION / name).read_bytes() for name in FILES}
+    payload["LICENSE"] = (NATIVE.parent / "LICENSE").read_bytes()
     for name, data in payload.items():
         if b"\r" in data or not data.endswith(b"\n"):
             raise ValueError(f"{name}: expected LF line endings")

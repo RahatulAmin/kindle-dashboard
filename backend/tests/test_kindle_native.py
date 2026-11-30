@@ -26,7 +26,7 @@ ACTION_SCRIPTS = {
     "Stop / Restore Kindle": "stop.sh",
 }
 FILES = {
-    "config.xml", "menu.json", "config.sh.example", "test-connection.sh",
+    "LICENSE", "config.xml", "menu.json", "config.sh.example", "test-connection.sh",
     "test-display.sh", "test-recovery.sh", "start.sh", "stop.sh", "client.sh", "fullscreen.sh", "session.sh", "README.md",
 }
 
@@ -52,7 +52,7 @@ def test_kual_metadata_and_zip():
         for info in archive.infolist():
             name = Path(info.filename).name
             data = archive.read(info)
-            assert data == (EXT / name).read_bytes() and b"\r" not in data
+            assert data == (EXT.parents[1] / "LICENSE" if name == "LICENSE" else EXT / name).read_bytes() and b"\r" not in data
             assert (info.external_attr >> 16) & 0o777 == (0o755 if name.endswith(".sh") else 0o644)
 
 

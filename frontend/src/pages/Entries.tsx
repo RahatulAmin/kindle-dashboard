@@ -105,7 +105,7 @@ export function Entries({ kind, token }: { kind: Kind; token: string }) {
           <label>Due date<input className="field" name="due_date" type="date" defaultValue={edit?.due_date ?? ''} required={!task} /></label>
           {task
             ? <label>Manual position<input className="field" name="position" type="number" min="0" max="999999" required defaultValue={edit?.position ?? Math.min(999999, Math.max(-1, ...(resource.data || []).map(item => item.position ?? 0)) + 1)} /><small>Lower numbers appear first.</small></label>
-            : <label>Time in Toronto (optional)<input className="field" name="due_time" type="time" defaultValue={edit?.due_time?.slice(0, 5)} /></label>}
+            : <label>Local time in the dashboard timezone (optional)<input className="field" name="due_time" type="time" defaultValue={edit?.due_time?.slice(0, 5)} /></label>}
           <div className="flex flex-wrap items-center gap-3">
             <label><input name="completed" type="checkbox" defaultChecked={edit?.completed} /> Complete</label>
             {!task && <label><input name="archived" type="checkbox" defaultChecked={edit?.archived} /> Archived</label>}

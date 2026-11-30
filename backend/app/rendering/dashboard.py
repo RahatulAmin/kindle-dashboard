@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
 from PIL import ImageDraw
 
@@ -6,7 +7,7 @@ from app.models.dashboard import Deadline, Task
 from app.rendering.kindle import RenderContext, render_png
 from app.rendering.typography import font
 from app.schemas.dashboard import Preferences
-from app.services.dashboard import TORONTO, days_until
+from app.services.dashboard import days_until
 from app.services.weather import Weather
 
 
@@ -48,7 +49,7 @@ def render_dashboard(settings, preferences: Preferences, tasks: list[Task],
             "weather": Section(preferences.weather.name, weather_lines),
             "tasks": Section("Tasks", [item.title for item in tasks] or ["No open tasks"]),
             "deadlines": Section("Deadlines", [
-                f"{countdown(days_until(item.due_date, context.now.astimezone(TORONTO).date()))} • {item.title}" for item in deadlines
+                f"{countdown(days_until(item.due_date, context.now.date()))} • {item.title}" for item in deadlines
             ] or ["No active deadlines"]),
         }
         ordered = []
@@ -85,4 +86,4 @@ def render_dashboard(settings, preferences: Preferences, tasks: list[Task],
                 draw.text((margin, y), fit_line(draw, line, body, width), font=body, fill=0)
                 y += row
 
-    return render_png(settings, widgets=(draw_dashboard,))
+    return render_png(settings, widgets=(draw_dashboard,), timezone=ZoneInfo(preferences.weather.timezone))

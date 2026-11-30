@@ -2,7 +2,7 @@
 Description=Daily Kindle Dashboard SQLite backup
 
 [Timer]
-OnCalendar=*-*-* 03:30:00 America/Toronto
+OnCalendar=*-*-* 03:30:00
 Persistent=true
 
 [Install]

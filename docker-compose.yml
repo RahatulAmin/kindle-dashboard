@@ -1,7 +1,7 @@
 name: kindle-dashboard
 services:
   app:
-    image: kindle-dashboard:phase1
+    image: kindle-dashboard:local
     build: .
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     network_mode: host
@@ -11,19 +11,19 @@ services:
     environment:
       APP_HOST: "${APP_HOST:-127.0.0.1}"
       APP_PORT: "${APP_PORT:-8765}"
-      PERSISTENT_DATA_DIR: "${PERSISTENT_DATA_DIR:-/srv/kindle-dashboard/data}"
-      DATABASE_PATH: "${DATABASE_PATH:-${PERSISTENT_DATA_DIR:-/srv/kindle-dashboard/data}/db/dashboard.sqlite3}"
-      LOG_DIR: "${LOG_DIR:-/srv/kindle-dashboard/logs}"
+      PERSISTENT_DATA_DIR: /opt/dashboard/data
+      DATABASE_PATH: /opt/dashboard/data/db/dashboard.sqlite3
+      LOG_DIR: /opt/dashboard/logs
       LOG_DESTINATION: file
     volumes:
       - type: bind
-        source: "${PERSISTENT_DATA_DIR:-/srv/kindle-dashboard/data}"
-        target: "${PERSISTENT_DATA_DIR:-/srv/kindle-dashboard/data}"
+        source: "${PERSISTENT_DATA_DIR:-./data}"
+        target: /opt/dashboard/data
         bind:
           create_host_path: false
       - type: bind
-        source: "${LOG_DIR:-/srv/kindle-dashboard/logs}"
-        target: "${LOG_DIR:-/srv/kindle-dashboard/logs}"
+        source: "${LOG_DIR:-./logs}"
+        target: /opt/dashboard/logs
         bind:
           create_host_path: false
     restart: unless-stopped

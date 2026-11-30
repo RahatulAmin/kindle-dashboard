@@ -10,6 +10,8 @@ from fastapi.templating import Jinja2Templates
 from PIL import Image, ImageDraw, ImageFont
 
 from app.core.config import ROOT, Settings
+from app.services.auth import DB
+from app.services.dashboard import dashboard_timezone
 
 router = APIRouter()
 templates = Jinja2Templates(directory=ROOT / "kindle/templates")
@@ -48,10 +50,11 @@ def draw_clock(draw: ImageDraw.ImageDraw, context: RenderContext) -> None:
               font=ImageFont.load_default(size=context.scale // 24))
 
 
-def render_png(settings: Settings, widgets: tuple[Widget, ...] = (draw_title, draw_clock)) -> bytes:
+def render_png(settings: Settings, widgets: tuple[Widget, ...] = (draw_title, draw_clock),
+               *, timezone: ZoneInfo | None = None) -> bytes:
     context = RenderContext(
         settings.kindle_width, settings.kindle_height,
-        datetime.now(ZoneInfo(settings.app_timezone)),
+        datetime.now(timezone or ZoneInfo(settings.app_timezone)),
     )
     with Image.new("L", (context.width, context.height), 255) as image:
         draw = ImageDraw.Draw(image)
@@ -70,5 +73,5 @@ def kindle_page(request: Request):
 
 
 @router.get("/api/kindle/image.png", response_class=Response)
-def kindle_image(request: Request) -> Response:
-    return Response(render_png(request.app.state.settings), media_type="image/png", headers=NO_CACHE)
+def kindle_image(request: Request, db: DB) -> Response:
+    return Response(render_png(request.app.state.settings, timezone=dashboard_timezone(db)), media_type="image/png", headers=NO_CACHE)

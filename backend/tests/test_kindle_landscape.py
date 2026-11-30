@@ -194,15 +194,32 @@ def test_privacy_controls_empty_and_portrait_compatibility(dashboard):
     assert write(dashboard, task).status_code == 404
 
 
-def test_package_contents_exclude_settings_and_credentials():
+def test_package_contents_exclude_settings_and_credentials(tmp_path):
+    import subprocess
+    import sys
+
+    package = tmp_path / "landscape.zip"
+    subprocess.run([sys.executable, ROOT / "scripts/package-kindle-landscape.py",
+                    "--output", package], check=True)
     plugin = ROOT / "kindle-koreader"
-    with ZipFile(plugin / "trmnl-landscape-phase3a.zip") as archive:
+    with ZipFile(package) as archive:
         assert archive.testzip() is None
         assert {Path(name).name for name in archive.namelist()} == {
-            "main.lua", "_meta.lua", "landscape.lua", "LICENSE",
+            "main.lua", "_meta.lua", "landscape.lua", "sleep.lua", "power.lua", "sleep.png", "LICENSE", "LICENSE.project",
         }
         assert archive.read("trmnl.koplugin/landscape.lua") == (plugin / "landscape.lua").read_bytes()
-        assert b'landscape.lua").attach(TrmnlDisplay)' in archive.read("trmnl.koplugin/main.lua")
+        assert archive.read("trmnl.koplugin/sleep.lua") == (plugin / "sleep.lua").read_bytes()
+        assert archive.read("trmnl.koplugin/power.lua") == (plugin / "power.lua").read_bytes()
+        art = image(archive.read("trmnl.koplugin/sleep.png"))
+        assert art.size == (1024, 758) and art.mode == "L"
+        assert art.getpixel((0, 0)) == 255 and art.getextrema() == (0, 255)
+        main = archive.read("trmnl.koplugin/main.lua")
+        assert b"if not self:queueDashboardLaunch()" in main
+        assert b'landscape.lua").attach(TrmnlDisplay)' in main
+        assert b'anywhere("hold_release")' in main
+        assert b'interaction.close(widget, gesture)' in main
+        assert b'interaction.lifecycle(widget, true)' in main
+        assert b'interaction.lifecycle(widget, false)' in main
 
 
 def test_lua_interaction_harness(tmp_path, monkeypatch):
@@ -213,7 +230,7 @@ def test_lua_interaction_harness(tmp_path, monkeypatch):
 
     monkeypatch.chdir(ROOT)
     script = ROOT / "kindle-koreader/tests/landscape_spec.lua"
-    with ZipFile(ROOT / "kindle-koreader/trmnl-landscape-phase3a.zip") as archive:
+    with ZipFile(ROOT / "kindle-koreader/trmnl-landscape-muse.zip") as archive:
         archive.extract("trmnl.koplugin/main.lua", tmp_path)
     packaged = tmp_path / "trmnl.koplugin/main.lua"
     runner = tmp_path / "test.lua"

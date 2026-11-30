@@ -9,6 +9,7 @@ from time import monotonic
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
@@ -61,18 +62,24 @@ class PrayerPreferences(InputModel):
             raise ValueError("Select Standard or Hanafi Asr before enabling the strip")
         return self
 
-    def cache_key(self) -> str:
+    def cache_key(self, timezone: ZoneInfo = TORONTO) -> str:
         calculation = self.model_dump_json(exclude={"enabled"})
+        # Preserve the cache namespace used by earlier Toronto installations.
+        if timezone != TORONTO:
+            calculation = f"{timezone.key}\n{calculation}"
         return sha256(calculation.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
 class PrayerDay:
     today: tuple[str, ...] = ("--:--",) * len(PRAYERS)
-    next_name: str | None = None
-    tomorrow: bool = False
-    next_time: str | None = None
+    current_name: str | None = None
     updated_at: str | None = None
+    sunrise: str = "--:--"
+
+    def display_times(self) -> dict[str, str]:
+        fajr, *later = zip(PRAYERS, self.today, strict=True)
+        return dict((fajr, ("Sunrise", self.sunrise), *later))
 
 
 def prayer_preferences(db) -> PrayerPreferences:
@@ -92,12 +99,12 @@ def month_key(day: date) -> str:
     return day.strftime("%Y-%m")
 
 
-def months_to_cache(now: datetime) -> tuple[str, str]:
-    first = now.astimezone(TORONTO).date().replace(day=1)
+def months_to_cache(now: datetime, timezone: ZoneInfo = TORONTO) -> tuple[str, str]:
+    first = now.astimezone(timezone).date().replace(day=1)
     return month_key(first), month_key((first + timedelta(days=32)).replace(day=1))
 
 
-def fetch_month(config: PrayerPreferences, month: str) -> dict:
+def fetch_month(config: PrayerPreferences, month: str, timezone: ZoneInfo = TORONTO) -> dict:
     if config.school is None:
         raise ValueError("Asr calculation is required")
     adjustments = config.adjustments
@@ -106,7 +113,7 @@ def fetch_month(config: PrayerPreferences, month: str) -> dict:
     params = urlencode({
         "city": config.city, "country": config.country, "method": config.method,
         "school": config.school, "latitudeAdjustmentMethod": config.latitude_adjustment,
-        "timezonestring": TORONTO.key, "iso8601": "true", "shafaq": "general",
+        "timezonestring": timezone.key, "iso8601": "true", "shafaq": "general",
         "tune": ",".join(map(str, tune)),
     })
     year, number = map(int, month.split("-"))
@@ -116,47 +123,57 @@ def fetch_month(config: PrayerPreferences, month: str) -> dict:
     if payload["code"] != 200:
         raise ValueError("AlAdhan did not return a schedule")
     days = {}
+    sunrises = {}
     for row in payload["data"]:
         day = datetime.strptime(row["date"]["gregorian"]["date"], "%d-%m-%Y").date()
-        if month_key(day) != month or row["meta"]["timezone"] != TORONTO.key:
+        if month_key(day) != month or row["meta"]["timezone"] != timezone.key:
             raise ValueError("Wrong schedule month or timezone")
         instants = [datetime.fromisoformat(row["timings"][name]) for name in PRAYERS]
+        sunrise = datetime.fromisoformat(row["timings"]["Sunrise"])
         if any(moment.utcoffset() is None or
-               moment.astimezone(TORONTO).utcoffset() != moment.utcoffset() for moment in instants):
+               moment.astimezone(timezone).utcoffset() != moment.utcoffset() for moment in (*instants, sunrise)):
             raise ValueError("Invalid prayer time offset")
-        days[day.isoformat()] = [moment.astimezone(UTC).isoformat() for moment in instants]
+        day_key = day.isoformat()
+        days[day_key] = [moment.astimezone(UTC).isoformat() for moment in instants]
+        sunrises[day_key] = sunrise.astimezone(UTC).isoformat()
     if len(days) != monthrange(year, number)[1]:
         raise ValueError("Incomplete prayer month")
-    return days
+    # Keep the five-value daily rows readable by releases that predate Sunrise.
+    return {**days, "sunrise": sunrises}
 
 
-def time_label(moment: datetime) -> str:
-    local = moment.astimezone(TORONTO)
+def time_label(moment: datetime, timezone: ZoneInfo = TORONTO) -> str:
+    local = moment.astimezone(timezone)
     return f"{local.hour % 12 or 12}:{local.minute:02} {'AM' if local.hour < 12 else 'PM'}"
 
 
-def prayer_day(db, config: PrayerPreferences, now: datetime, *, include_update=False) -> PrayerDay:
+def prayer_day(db, config: PrayerPreferences, now: datetime, *, timezone: ZoneInfo = TORONTO, include_update=False) -> PrayerDay:
     current = now.astimezone(UTC)
-    today = current.astimezone(TORONTO).date()
-    key = config.cache_key()
+    today = current.astimezone(timezone).date()
+    key = config.cache_key(timezone)
     updated_at = None
     if include_update:
         updated_at = db.scalar(select(func.max(PrayerMonth.updated_at)).where(PrayerMonth.calculation == key))
 
-    def day_times(day):
-        row = db.get(PrayerMonth, (key, month_key(day)))
-        return [datetime.fromisoformat(value) for value in row.days.get(day.isoformat(), [])] if row else []
-
-    moments = day_times(today)
-    if not moments:
+    row = db.get(PrayerMonth, (key, month_key(today)))
+    values = row.days.get(today.isoformat(), []) if row else []
+    if not values:
         return PrayerDay(updated_at=updated_at)
-    formatted = tuple(map(time_label, moments))
-    upcoming = [(moment, name) for moment, name in zip(moments, PRAYERS, strict=True) if moment >= current]
-    if upcoming:
-        return PrayerDay(formatted, min(upcoming)[1], updated_at=updated_at)
-    tomorrow = day_times(today + timedelta(days=1))
-    next_time = time_label(tomorrow[0]) if tomorrow else None
-    return PrayerDay(formatted, "Fajr", True, next_time, updated_at)
+
+    moments = tuple(map(datetime.fromisoformat, values))
+    started = ((moment, name) for moment, name in zip(moments, PRAYERS, strict=True) if moment <= current)
+    # Before Fajr, the active slot is still the previous day's Isha.
+    _, current_name = max(started, key=lambda prayer: prayer[0], default=(None, "Isha"))
+    sunrise_value = row.days.get("sunrise", {}).get(today.isoformat())
+    sunrise = datetime.fromisoformat(sunrise_value) if sunrise_value else None
+    dhuhr = moments[PRAYERS.index("Dhuhr")]
+    if sunrise is not None and sunrise <= current < dhuhr:
+        current_name = "Sunrise" if current < sunrise + timedelta(minutes=30) else None
+
+    return PrayerDay(
+        tuple(time_label(moment, timezone) for moment in moments), current_name, updated_at=updated_at,
+        sunrise=time_label(sunrise, timezone) if sunrise else "--:--",
+    )
 
 
 class PrayerCache:
@@ -164,7 +181,7 @@ class PrayerCache:
         self.lock = Lock()
         self.retry_after: dict[tuple[str, str], float] = {}
 
-    def refresh(self, database, config: PrayerPreferences, now: datetime, *, force=False) -> bool:
+    def refresh(self, database, config: PrayerPreferences, now: datetime, *, timezone: ZoneInfo = TORONTO, force=False) -> bool:
         """Fill current and next months without holding the SQLite connection during HTTP."""
         if config.school is None:
             return False
@@ -173,16 +190,17 @@ class PrayerCache:
                 return False
             success = True
             self.retry_after = {key: until for key, until in self.retry_after.items() if until > monotonic()}
-            for month in months_to_cache(now):
-                key = (config.cache_key(), month)
+            for month in months_to_cache(now, timezone):
+                key = (config.cache_key(timezone), month)
                 with database.sessions() as db:
-                    if not force and db.get(PrayerMonth, key):
+                    cached = db.get(PrayerMonth, key)
+                    if not force and cached and "sunrise" in cached.days:
                         continue
                 if not force and key in self.retry_after:
                     success = False
                     continue
                 try:
-                    days = fetch_month(config, month)
+                    days = fetch_month(config, month, timezone)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     logger.warning("Prayer schedule refresh failed (%s)", type(error).__name__)
                     self.retry_after[key] = monotonic() + RETRY_SECONDS

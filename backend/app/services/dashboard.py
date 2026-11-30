@@ -13,7 +13,11 @@ TORONTO = ZoneInfo("America/Toronto")
 
 def preferences(session: Session) -> Preferences:
     stored = session.get(DashboardSettings, 1)
-    return Preferences.model_validate(stored.preferences) if stored else Preferences()
+    if stored:
+        return Preferences.model_validate(stored.preferences)
+    config = Preferences()
+    config.weather.timezone = session.info.get("app_timezone", config.weather.timezone)
+    return config
 
 
 def save_preferences(session: Session, value: Preferences) -> None:
@@ -23,6 +27,14 @@ def save_preferences(session: Session, value: Preferences) -> None:
         set_={"preferences": statement.excluded.preferences},
     ))
     session.commit()
+
+
+def dashboard_timezone(session: Session) -> ZoneInfo:
+    return ZoneInfo(preferences(session).weather.timezone)
+
+
+def dashboard_today(session: Session) -> date:
+    return datetime.now(dashboard_timezone(session)).date()
 
 
 def task_query():
@@ -37,8 +49,8 @@ def days_until(due_date: date, today: date | None = None) -> int:
     return (due_date - (today or datetime.now(TORONTO).date())).days
 
 
-def deadline_output(deadline: Deadline) -> DeadlineOutput:
+def deadline_output(deadline: Deadline, today: date) -> DeadlineOutput:
     return DeadlineOutput.model_validate({
         **{key: getattr(deadline, key) for key in DeadlineOutput.model_fields if key != "days_until"},
-        "days_until": days_until(deadline.due_date),
+        "days_until": days_until(deadline.due_date, today),
     })

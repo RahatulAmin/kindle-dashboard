@@ -3,7 +3,7 @@ import { api, errorMessage, useResource, type Preferences, type Widget } from '.
 
 const widgetNames: Record<Widget['key'], string> = {
   datetime: 'Date and time', weather: 'Weather', tasks: 'Tasks', deadlines: 'Deadlines',
-  pomodoro: 'Pomodoro (planned)', nas: 'NAS status (planned)',
+  pomodoro: 'Pomodoro (planned)', nas: 'NAS status (planned)', briefing: 'Briefing',
 }
 
 function GeneralForm({ initial, save, busy }: {
@@ -27,6 +27,8 @@ function GeneralForm({ initial, save, busy }: {
     <form className="space-y-4" onSubmit={submit}>
       <section className="panel grid gap-4">
         <h2 className="text-xl font-semibold">Kindle display</h2>
+        <label>Dashboard timezone<input className="field" name="timezone" defaultValue={initial.weather.timezone} required maxLength={64} aria-describedby="timezone-help" /></label>
+        <p id="timezone-help" className="text-sm text-slate-700">Use an IANA name such as Europe/London. This sets the dashboard clock, deadline countdowns, weather and prayer schedule.</p>
         <label>Dashboard title<input className="field" name="title" defaultValue={initial.dashboard_title} required maxLength={160} /></label>
         <label>Refresh interval in seconds<input className="field" name="refresh" type="number" min="30" max="3600" defaultValue={initial.kindle_refresh_seconds} required /></label>
         <label><input type="checkbox" name="sharing" defaultChecked={initial.kindle_data_enabled} /> Show dashboard data on the Kindle page</label>
@@ -37,7 +39,6 @@ function GeneralForm({ initial, save, busy }: {
         <label className="sm:col-span-2">Location name<input className="field" name="location" defaultValue={initial.weather.name} required maxLength={160} /></label>
         <label>Latitude<input className="field" name="latitude" type="number" step="any" min="-90" max="90" defaultValue={initial.weather.latitude} required /></label>
         <label>Longitude<input className="field" name="longitude" type="number" step="any" min="-180" max="180" defaultValue={initial.weather.longitude} required /></label>
-        <label className="sm:col-span-2">IANA timezone<input className="field" name="timezone" defaultValue={initial.weather.timezone} required maxLength={64} /></label>
       </section>
       <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button>
     </form>
@@ -68,12 +69,12 @@ function WidgetForm({ initial, save, busy }: {
       event.preventDefault()
       void save({ ...initial, widgets })
     }}>
-      <p className="text-slate-700">Widgets appear in this order. Tasks and deadlines share the available lines on the Kindle.</p>
+      <p className="text-slate-700">The portrait dashboard follows this order. Briefing appears on the Muse tab of the landscape dashboard.</p>
       <ol className="divide-y divide-slate-200">
         {widgets.map((widget, index) => <li key={widget.key} className="grid gap-3 py-4 sm:grid-cols-[1fr_8rem_auto]">
           <label className="self-center"><input type="checkbox" checked={widget.visible} onChange={event => change(widget.key, { visible: event.target.checked })} /> {widgetNames[widget.key]}</label>
           <label>{widget.key === 'tasks' || widget.key === 'deadlines' ? 'Item limit' : 'Display limit'}
-            <input className="field" type="number" min="1" max={widget.key === 'datetime' || widget.key === 'weather' ? '1' : '12'} required value={widget.limit || ''} onChange={event => change(widget.key, { limit: Number(event.target.value) })} />
+            <input className="field" type="number" min="1" max={['datetime', 'weather', 'briefing'].includes(widget.key) ? '1' : '12'} required value={widget.limit || ''} onChange={event => change(widget.key, { limit: Number(event.target.value) })} />
           </label>
           <div className="flex items-end gap-2">
             <button type="button" className="action" aria-label={'Move ' + widgetNames[widget.key] + ' up'} disabled={index === 0} onClick={() => move(index, -1)}>Up</button>

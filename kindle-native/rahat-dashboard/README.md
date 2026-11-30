@@ -4,7 +4,7 @@ Phase 2.5B adds a native full-screen dashboard for a jailbroken Paperwhite 2 on 
 
 ## Install or upgrade over USB from Windows
 
-1. Save and extract `rahat-dashboard.zip` using **Extract All**. If your Windows machine already has SSH access to Dashboard NAS, PowerShell can copy the archive with `scp user@192.0.2.10:/srv/kindle-dashboard/project/kindle-native/rahat-dashboard.zip .`.
+1. Save and extract `rahat-dashboard.zip` using **Extract All**.
 2. Stop any running Kindle dashboard and wait for Home before connecting USB. Copy the extracted `extensions\rahat-dashboard` folder to the Kindle drive's root `extensions` folder. Replace the old packaged files and keep your existing `config.sh` and `state` folder. The final path is `E:\extensions\rahat-dashboard\config.xml` (substitute the drive letter), or `/mnt/us/extensions/rahat-dashboard/config.xml` on the Kindle.
 3. For a new install, copy `config.sh.example` to `config.sh`. Enable **View → Show → File name extensions** in File Explorer and preserve Unix LF and UTF-8 without BOM. Use `SERVER_URL='http://192.0.2.10:8765'` and `IMAGE_PATH='/api/kindle/image.png'` for the first test. For both installs and upgrades, omit `FULLSCREEN_ENABLED` or set it to `no` before opening KUAL. Repeat both recovery checks with this version before opting in. The refreshed ZIP uses the address verified on your Kindle.
 4. Eject the Kindle in Windows and disconnect USB before opening KUAL. Check the Kindle is on the same Wi-Fi network as Dashboard NAS.
@@ -14,7 +14,7 @@ All five KUAL actions call `/bin/sh /mnt/us/extensions/rahat-dashboard/<script>.
 If the NAS app is stopped, start it in a foreground NAS terminal using the current trusted LAN address.
 
 ```sh
-cd /srv/kindle-dashboard/project
+cd ~/kindle-dashboard/project
 umask 077
 bash scripts/prepare-storage.sh && APP_HOST=192.0.2.10 PYTHONPATH=backend .venv/bin/python -m app
 ```

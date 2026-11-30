@@ -6,7 +6,7 @@ from pydantic import Field, PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_STORAGE = ROOT.parent
+DEFAULT_STORAGE = ROOT
 
 
 class Settings(BaseSettings):

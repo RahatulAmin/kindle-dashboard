@@ -1,20 +1,25 @@
 from calendar import day_name, month_abbr
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, tzinfo
 from io import BytesIO
 import unicodedata
 
 from PIL import Image, ImageDraw
 
 from app.rendering.dashboard import fit_line
+from app.schemas.assistant import BriefingOutput
 from app.rendering.landscape_layout import (
-    CLOCK_DIVIDER_Y, CLOCK_WIDTH, DATE_DIVIDER_Y, HEIGHT, LEFT, MAIN_CENTER, NAV_Y,
+    CLOCK_DIVIDER_Y, CLOCK_WIDTH, DATE_DIVIDER_Y, HEIGHT, LEFT, MAIN_CENTER, MUSE_TABS, NAV_Y, POWER_BOX,
     PANEL_CENTER, PANEL_INSET, PANEL_TEXT_WIDTH, PANEL_X, PRAYER_Y, RIGHT,
-    TABS, TAB_LABELS, TASK_TEXT_X, WEATHER_ICON_Y, WIDTH, Page, pagination_controls, row_box, tab_box,
+    TABS, TAB_LABELS, TASK_TEXT_X, WEATHER_ICON_Y, WIDTH, Page, muse_pagination, pagination_controls, row_box, tab_box,
+)
+from app.rendering.muse import (
+    CONTENT_X, PRIORITY_SIZE, PRIORITY_X, TITLE_SIZE, TITLE_STEP, TITLE_Y,
+    MuseLayout, draw_symbol, layout_briefing,
 )
 from app.rendering.typography import font
+from app.services.prayer_times import PrayerDay
 from app.services.dashboard import TORONTO
-from app.services.prayer_times import PRAYERS, PrayerDay
 from app.services.weather import Weather
 
 INK, SECONDARY, RULE = 0, 75, 195
@@ -28,8 +33,8 @@ class TaskRow:
     due_date: date | None = None
 
 
-def date_clock(now: datetime) -> tuple[str, str, str, str, str]:
-    local = now.astimezone(TORONTO)
+def date_clock(now: datetime, timezone: tzinfo = TORONTO) -> tuple[str, str, str, str, str]:
+    local = now.astimezone(timezone)
     return (str(local.day), month_abbr[local.month].upper(), day_name[local.weekday()],
             f"{local.hour % 12 or 12}:{local.minute:02}", "AM" if local.hour < 12 else "PM")
 
@@ -66,8 +71,7 @@ def icon(draw, name, cx, cy, ink=INK):
         draw.line((cx, cy-5, cx, cy+2, cx+5, cy+2), fill=ink, width=2)
 
 
-def weather_icon(draw, condition: str | None, y: int):
-    x = PANEL_CENTER
+def weather_icon(draw, condition: str | None, y: int, x: int = PANEL_CENTER):
     name = (condition or "").lower()
     clear = "clear" in name
     partly = "partly" in name
@@ -121,7 +125,7 @@ def clock_size(draw, time):
 
 
 def information(draw, now, location, weather, compact=False):
-    day, month, weekday, time, meridiem = date_clock(now)
+    day, month, weekday, time, meridiem = date_clock(now, now.tzinfo or TORONTO)
     label(draw, (PANEL_CENTER, 145), time, clock_size(draw, time), "Bold", anchor="ms")
     label(draw, (PANEL_CENTER, 183), meridiem, 27, "Medium", anchor="ms")
     inline(draw, PANEL_CENTER, 309, day, month, 82, 35)
@@ -190,33 +194,93 @@ def todo(draw, tasks, page_number, page_count, prayer_strip):
 
 def draw_prayer_strip(draw, result: PrayerDay):
     draw.line((0, PRAYER_Y, WIDTH - 1, PRAYER_Y), fill=RULE)
-    for index, (name, timing) in enumerate(zip(PRAYERS, result.today, strict=True)):
-        left, right = index * WIDTH // len(PRAYERS), (index + 1) * WIDTH // len(PRAYERS)
+    entries = result.display_times()
+    for index, (name, timing) in enumerate(entries.items()):
+        left, right = index * WIDTH // len(entries), (index + 1) * WIDTH // len(entries)
         center = (left + right) // 2
-        selected = name == result.next_name
+        selected = name == result.current_name
         color = 255 if selected else INK
         if selected:
             draw.rectangle((left, PRAYER_Y, right - 1, NAV_Y - 1), fill=INK)
         elif index:
             draw.line((left, PRAYER_Y, left, NAV_Y - 1), fill=RULE)
-        if selected and result.tomorrow:
-            name = f"{name} · Tomorrow"
-            timing = result.next_time or "--:--"
         label(draw, (center, PRAYER_Y + 25), name, 16, "Medium", color, "ms")
         label(draw, (center, PRAYER_Y + 52), timing, 23, "Bold", color, "ms")
     draw.line((0, NAV_Y - 1, WIDTH - 1, NAV_Y - 1), fill=RULE)
 
 
+def draw_muse(image, draw, layout: MuseLayout, number: int, prayer_strip: bool):
+    draw_symbol(image, CONTENT_X, 29, 42, INK)
+    label(draw, (CONTENT_X + 56, 65), "Muse", 38, "Bold")
+    draw.line((CONTENT_X, 82, WIDTH - CONTENT_X, 82), fill=RULE)
+    if not layout.title:
+        label(draw, (CONTENT_X, 161), "No briefing available", 35, "Medium", SECONDARY)
+        return
+
+    for index, text in enumerate(layout.title):
+        label(draw, (CONTENT_X, TITLE_Y + index * TITLE_STEP), text, TITLE_SIZE, "Bold")
+    label(draw, (CONTENT_X, layout.updated_y), layout.updated, 21, "Medium", SECONDARY)
+    rows = layout.pages[number - 1]
+    if not rows:
+        label(draw, (CONTENT_X, layout.updated_y + 56), "No priorities", 30, "Medium", SECONDARY)
+    for row in rows:
+        if row.starts_priority:
+            y = row.baseline - 10
+            draw.ellipse((CONTENT_X + 7, y - 4, CONTENT_X + 15, y + 4), fill=INK)
+        label(draw, (PRIORITY_X, row.baseline), row.text, PRIORITY_SIZE)
+    if len(layout.pages) > 1:
+        bottom = PRAYER_Y if prayer_strip else NAV_Y
+        label(draw, (WIDTH // 2, bottom - 31), f"{number} of {len(layout.pages)}",
+              23, "Medium", SECONDARY, "ms")
+        for _, box, text in muse_pagination(number, len(layout.pages), prayer_strip):
+            draw.rounded_rectangle(box.bounds, radius=9, outline=INK, width=2)
+            label(draw, (box.x + box.w // 2, box.y + 43), text, 25, "Bold", INK, "ms")
+
+
+def draw_navigation(image, draw, page: Page, expanded: bool, priorities: int):
+    for index, tab in enumerate(MUSE_TABS if expanded else TABS):
+        box = tab_box(index, expanded=expanded)
+        center = box.x + box.w // 2
+        selected = tab == page
+        color = 255 if selected else INK
+        if selected:
+            draw.rectangle(box.bounds, fill=INK)
+        elif index:
+            draw.line((box.x, NAV_Y, box.x, HEIGHT - 1), fill=RULE)
+        if tab == "muse":
+            draw_symbol(image, center - 17, 678, 34, color)
+            baseline = 738
+            label(draw, (center, baseline), "Muse", 22, "Medium", color, "ms")
+            if priorities:
+                x, y = center + 53, baseline - 9
+                draw.ellipse((x - 14, y - 14, x + 14, y + 14), fill=color)
+                label(draw, (x, y + 6), str(priorities), 16, "Bold", INK if selected else 255, "ms")
+        else:
+            icon(draw, tab, center, 695, color)
+            label(draw, (center, 738), TAB_LABELS[tab], 22, "Medium", color, "ms")
+    if expanded:
+        x, y = POWER_BOX.x + POWER_BOX.w // 2, NAV_Y + POWER_BOX.h // 2 + 2
+        draw.line((POWER_BOX.x, NAV_Y, POWER_BOX.x, HEIGHT - 1), fill=RULE)
+        draw.arc((x - 17, y - 17, x + 17, y + 17), 309, 591, fill=INK, width=4)
+        draw.line((x, y - 23, x, y - 4), fill=INK, width=4)
+    draw.line((0, NAV_Y, WIDTH - 1, NAV_Y), fill=INK)
+
+
 def render_landscape(page: Page, now: datetime, location: str, weather: Weather,
                      tasks: list[TaskRow] | None = None, page_number: int = 1,
                      page_count: int = 1, *, battery: int | None = None, wifi: bool = False,
-                     prayers: PrayerDay | None = None) -> bytes:
+                     prayers: PrayerDay | None = None, briefing: BriefingOutput | None = None,
+                     expanded: bool = False, muse_layout: MuseLayout | None = None) -> bytes:
     image = Image.new("L", (WIDTH, HEIGHT), 255)
     draw = ImageDraw.Draw(image)
-    draw.line((PANEL_X, 0, PANEL_X, PRAYER_Y if prayers is not None else NAV_Y), fill=RULE)
-    draw.line((LEFT, 110, RIGHT, 110), fill=RULE)
-    label(draw, (LEFT, 80), TAB_LABELS[page], 47, "Bold")
-    if page == "todo":
+    if page != "muse":
+        draw.line((PANEL_X, 0, PANEL_X, PRAYER_Y if prayers is not None else NAV_Y), fill=RULE)
+        draw.line((LEFT, 110, RIGHT, 110), fill=RULE)
+        label(draw, (LEFT, 80), TAB_LABELS[page], 47, "Bold")
+    if page == "muse":
+        layout = muse_layout or layout_briefing(briefing, prayers is not None, now.tzinfo or TORONTO)
+        draw_muse(image, draw, layout, min(page_number, len(layout.pages)), prayers is not None)
+    elif page == "todo":
         todo(draw, tasks or [], page_number, page_count, prayers is not None)
     elif page == "calendar":
         icon(draw, "calendar", MAIN_CENTER, 282)
@@ -232,21 +296,12 @@ def render_landscape(page: Page, now: datetime, location: str, weather: Weather,
             draw.rounded_rectangle((x-59, 426, x+59, 479), 4, outline=RULE)
             label(draw, (x, 461), text, 22, "Medium", SECONDARY, "ms")
         label(draw, (MAIN_CENTER, 530), "Preview · Timer controls disabled", 19, fill=SECONDARY, anchor="ms")
-    information(draw, now, location, weather, compact=prayers is not None)
-    device_indicators(draw, battery, wifi)
+    if page != "muse":
+        information(draw, now, location, weather, compact=prayers is not None)
+        device_indicators(draw, battery, wifi)
     if prayers is not None:
         draw_prayer_strip(draw, prayers)
-    for index, tab in enumerate(TABS):
-        box = tab_box(index)
-        center = box.x + box.w // 2
-        color = 255 if tab == page else INK
-        if tab == page:
-            draw.rectangle(box.bounds, fill=INK)
-        elif index:
-            draw.line((box.x, NAV_Y, box.x, HEIGHT-1), fill=RULE)
-        icon(draw, tab, center, 695, color)
-        label(draw, (center, 738), TAB_LABELS[tab], 22, "Medium", color, "ms")
-    draw.line((0, NAV_Y, WIDTH-1, NAV_Y), fill=INK)
+    draw_navigation(image, draw, page, expanded, len(briefing.lines) if briefing else 0)
     output = BytesIO()
     image.save(output, "PNG", compress_level=3)
     return output.getvalue()

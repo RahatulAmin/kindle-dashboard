@@ -1,4 +1,11 @@
 .git
+/data
+/logs
+/config
+**/*.pem
+**/*.key
+**/apikey.txt
+**/trmnl.lua
 .agents
 .codex
 .aws

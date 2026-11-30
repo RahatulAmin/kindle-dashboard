@@ -10,11 +10,13 @@ local socketutil = require("socketutil")
 local logger = require("logger")
 
 local Landscape = {}
+local Sleep, Power
 local Screen = Device.screen
 local PREFIX = "/api/kindle/landscape"
 local WIDTH, HEIGHT = 1024, 758
 local INTERVAL = 30
-local pages = { todo = true, calendar = true, pomodoro = true }
+local SUSPEND_TIMEOUT = 8
+local pages = { todo = true, calendar = true, pomodoro = true, muse = true }
 
 local function privateBase(url)
     if type(url) ~= "string" then return nil end
@@ -85,7 +87,7 @@ local function decodeFrame(body, page)
         not validNumber(frame.number, 1, 2147483647) or frame.width ~= WIDTH or frame.height ~= HEIGHT or
         frame.refresh_rate ~= INTERVAL or type(frame.filename) ~= "string" or
         not frame.filename:match("^landscape%-%x+%.png$") or type(frame.png) ~= "string" or
-        type(frame.regions) ~= "table" or #frame.regions < 3 or #frame.regions > 11 then
+        type(frame.regions) ~= "table" or #frame.regions < 3 or #frame.regions > 13 then
         return nil
     end
     for _, region in ipairs(frame.regions) do
@@ -94,6 +96,8 @@ local function decodeFrame(body, page)
             not validNumber(region.h, 1, HEIGHT - region.y) then return nil end
         if region.action == "navigate" then
             if not pages[region.page] or not validNumber(region.number, 1, 2147483647) then return nil end
+        elseif region.action == "suspend" then
+            if region.x ~= 920 or region.y ~= 666 or region.w ~= 104 or region.h ~= 92 then return nil end
         elseif region.action == "complete" then
             if page ~= "todo" or not validNumber(region.task_id, 1, 9007199254740991) or
                 type(region.completed) ~= "boolean" or type(region.capability) ~= "string" then return nil end
@@ -135,27 +139,134 @@ local function rotate(plugin, target)
     UIManager:setDirty("all", "full")
 end
 
-local function stop(plugin)
+local function clearSuspendRequest(session)
+    session.suspend_requested = nil
+    UIManager:unschedule(session.suspend_timeout)
+end
+
+local function finishSleep(session, defer_close)
+    local state = session.sleep
+    if not state then return end
+    session.sleep = nil
+    -- Kindle's native afterResume reads the light state immediately after its Resume broadcast.
+    Sleep.restoreLight(state)
+    if defer_close then
+        UIManager:nextTick(function() Sleep.closeScreen(state) end)
+    else
+        Sleep.closeScreen(state)
+    end
+end
+
+local function lifecycle(plugin, session, asleep, origin)
+    if plugin.landscape_session ~= session or session.closing then return end
+    logger.info("TRMNL landscape:", asleep and "Suspend event" or "Resume event", origin,
+        Screen:getRotationMode())
+    clearSuspendRequest(session)
+    if asleep then
+        local needs_screen = not session.suspended and not session.sleep and session.widget
+        session.suspended = true
+        if session.power then session.power.pause() end
+        if needs_screen then
+            -- Some device paths broadcast Suspend without calling Screensaver:show().
+            UIManager:nextTick(function()
+                if plugin.landscape_session == session and session.suspended and not session.sleep then
+                    Sleep.showScreen(session)
+                end
+            end)
+        end
+        session.pending = nil
+        UIManager:unschedule(session.refresh)
+    else
+        local repaint = session.suspended and session.widget
+        session.suspended = false
+        finishSleep(session, true)
+        if session.power then session.power.resume() end
+        if repaint then
+            if Screen:getRotationMode() ~= session.display_rotation then
+                rotate(plugin, session.display_rotation)
+            end
+            UIManager:setDirty(session.widget, "full")
+        end
+        schedule(session)
+    end
+end
+
+local function requestSuspend(session)
+    logger.info("TRMNL landscape: power button tapped")
+    if session.suspend_requested then
+        logger.info("TRMNL landscape: suspend already requested")
+        return
+    end
+    if type(Device.canSuspend) ~= "function" or not Device:canSuspend() or type(UIManager.suspend) ~= "function" then
+        logger.warn("TRMNL landscape: normal KOReader suspend unavailable")
+        return
+    end
+    session.suspend_requested = true
+    if session.power then session.power.pause() end
+    session.pending = nil
+    UIManager:unschedule(session.refresh)
+    UIManager:scheduleIn(SUSPEND_TIMEOUT, session.suspend_timeout)
+    logger.info("TRMNL landscape: requesting UIManager suspend")
+    local ok, result = pcall(UIManager.suspend, UIManager)
+    if not ok or result == false then
+        clearSuspendRequest(session)
+        finishSleep(session)
+        if not session.suspended then
+            if session.power then session.power.resume() end
+            schedule(session)
+        end
+        logger.warn("TRMNL landscape: suspend request rejected")
+    end
+end
+
+local function stop(plugin, reason)
     local session = plugin.landscape_session
     if not session then return end
     plugin.landscape_session = nil
+    if session.power then session.power.release() end
     UIManager:unschedule(session.refresh)
+    clearSuspendRequest(session)
+    finishSleep(session)
+    session.uninstall_screensaver()
     if session.widget then
-        UIManager:close(session.widget)
         plugin.image_widget = nil
+        if not pcall(UIManager.close, UIManager, session.widget) then
+            logger.warn("TRMNL landscape: dashboard widget close failed")
+        end
     end
-    if session.rotation ~= nil then rotate(plugin, session.rotation) end
+    if session.rotation ~= nil then
+        logger.info("TRMNL landscape: restoring orientation", reason, Screen:getRotationMode(), session.rotation)
+        local ok = pcall(rotate, plugin, session.rotation)
+        if ok and Screen:getRotationMode() == session.rotation then
+            logger.info("TRMNL landscape: orientation restored", Screen:getRotationMode())
+        else
+            logger.warn("TRMNL landscape: orientation restoration incomplete", Screen:getRotationMode())
+        end
+    end
+    if plugin.dashboard_booklet and (reason == "long press" or reason == "menu") then
+        plugin.ui:onClose()
+    end
 end
 
 local function fetch(plugin, session, page, number, change)
-    if plugin.landscape_session ~= session or session.suspended or session.pending then return end
+    if plugin.landscape_session ~= session or session.suspended or session.suspend_requested or
+        session.closing or session.pending then return end
+    if Device.screen_saver_mode then
+        schedule(session)
+        return
+    end
     UIManager:unschedule(session.refresh)
     local attempt = {}
     session.pending = attempt
+    if not session.frame then plugin:traceDashboardLaunch("waiting for Wi-Fi for first frame") end
     -- The Wi-Fi manager may never invoke its callback after a failed connection.
     UIManager:scheduleIn(INTERVAL, session.refresh)
     NetworkMgr:runWhenConnected(function()
-        if plugin.landscape_session ~= session or session.pending ~= attempt or session.suspended then return end
+        if plugin.landscape_session ~= session or session.pending ~= attempt or session.suspended or session.closing then
+            return
+        end
+        local first_frame = not session.frame
+        if first_frame then plugin:traceDashboardLaunch("requesting first frame") end
         local ok, reason = pcall(function()
             if change then
                 local status = request(session, "PUT", "/tasks/" .. string.format("%.0f", change.task_id) .. "/completion",
@@ -164,9 +275,12 @@ local function fetch(plugin, session, page, number, change)
                 -- The last successfully displayed image and regions remain paired.
                 if status ~= 204 then return end
             end
-            local status, body = request(session, "GET", "/frame?page=" .. page .. "&number=" .. number)
+            local status, body = request(session, "GET", "/frame?page=" .. page .. "&number=" .. number .. "&ui=2")
             local frame = status == 200 and decodeFrame(body, page)
-            if not frame then return end
+            if not frame then
+                if first_frame then plugin:traceDashboardLaunch("first frame unavailable or invalid") end
+                return
+            end
             if session.rotation == nil then
                 session.rotation = Screen:getRotationMode()
             end
@@ -174,15 +288,28 @@ local function fetch(plugin, session, page, number, change)
                 rotate(plugin, Screen.DEVICE_ROTATED_COUNTER_CLOCKWISE)
             end
             local function handleTap(widget, gesture)
-                if session.frame ~= frame or session.widget ~= widget or not gesture or not gesture.pos or
-                    Screen:getRotationMode() ~= session.display_rotation or
-                    Screen:getWidth() ~= widget.dimen.w or Screen:getHeight() ~= widget.dimen.h then return end
+                if session.suspended or session.closing or session.frame ~= frame or session.widget ~= widget or
+                    not gesture or not gesture.pos then return end
                 local region = Landscape.hit(frame, widget.dimen, gesture.pos.x, gesture.pos.y)
+                if Screen:getRotationMode() ~= session.display_rotation or
+                    Screen:getWidth() ~= widget.dimen.w or Screen:getHeight() ~= widget.dimen.h then
+                    if region and region.action == "suspend" then
+                        logger.warn("TRMNL landscape: power tap ignored while screen geometry changed",
+                            Screen:getRotationMode(), session.display_rotation)
+                    end
+                    return
+                end
                 if not region then return end
                 if region.action == "navigate" then
-                    if region.page ~= frame.page or region.number ~= frame.number then
-                        fetch(plugin, session, region.page, region.number)
+                    local target_number = region.number
+                    if frame.page == "muse" and region.page == "todo" then
+                        target_number = session.todo_number or target_number
                     end
+                    if region.page ~= frame.page or target_number ~= frame.number then
+                        fetch(plugin, session, region.page, target_number)
+                    end
+                elseif region.action == "suspend" then
+                    requestSuspend(session)
                 else
                     fetch(plugin, session, frame.page, frame.number, region)
                 end
@@ -190,16 +317,35 @@ local function fetch(plugin, session, page, number, change)
             if plugin:displayImage(nil, {
                 png = frame.png,
                 tap = handleTap,
-                close = function() stop(plugin) end,
+                close = function(widget, gesture)
+                    if session.widget ~= widget or plugin.landscape_session ~= session then return end
+                    logger.info("TRMNL landscape: long-press event", gesture and gesture.ges or "unknown")
+                    if session.closing then return end
+                    session.closing = true
+                    UIManager:unschedule(session.refresh)
+                    -- Let KOReader finish dispatching the gesture before closing and resizing.
+                    UIManager:nextTick(function()
+                        if plugin.landscape_session == session then stop(plugin, "long press") end
+                    end)
+                end,
+                lifecycle = function(widget, asleep)
+                    if session.widget == widget then lifecycle(plugin, session, asleep, "image widget") end
+                end,
             }) then
                 session.widget = plugin.image_widget
                 UIManager:forceRePaint()
                 if UIManager.waitForVSync then UIManager:waitForVSync() end
                 session.frame = frame
+                if not session.power then session.power = Power.acquire() end
+                if frame.page == "todo" then session.todo_number = frame.number end
                 session.display_rotation = Screen:getRotationMode()
                 frame.png = nil
+                if first_frame then plugin:traceDashboardLaunch("first frame displayed") end
+            elseif first_frame then
+                plugin:traceDashboardLaunch("first frame could not be displayed")
             end
         end)
+        if not ok and first_frame then plugin:traceDashboardLaunch("first frame raised an error") end
         if not ok then logger.warn("TRMNL landscape frame failed", type(reason)) end
         if not session.widget and session.rotation ~= nil then
             rotate(plugin, session.rotation)
@@ -207,24 +353,71 @@ local function fetch(plugin, session, page, number, change)
         end
         session.pending = nil
         NetworkMgr:afterWifiAction()
-        if plugin.landscape_session == session and not session.suspended then schedule(session) end
+        if plugin.landscape_session == session and not session.suspended and not session.suspend_requested
+            and not session.closing then schedule(session) end
     end)
 end
 
 function Landscape.attach(plugin)
+    local launch_pending = os.getenv("KINDLE_DASHBOARD_BOOKLET") == "1"
+    local trace_enabled = launch_pending
+    function plugin:traceDashboardLaunch(message)
+        if not trace_enabled then return end
+        local log = io.open("/var/tmp/kindle-dashboard.log", "a")
+        if not log then return end
+        log:write(os.date("%Y-%m-%d %H:%M:%S") .. " KOReader: " .. message .. "\n")
+        log:close()
+    end
+    plugin:traceDashboardLaunch("dashboard plugin loaded")
+    local plugin_dir = plugin:getPluginDir()
+    Sleep = dofile(plugin_dir .. "sleep.lua")
+    Power = dofile(plugin_dir .. "power.lua")
     local addToMainMenu = plugin.addToMainMenu
     local onSuspend, onResume, onCloseWidget = plugin.onSuspend, plugin.onResume, plugin.onCloseWidget
     local fetchAndDisplay, startAutoRefresh = plugin.fetchAndDisplay, plugin.startAutoRefresh
 
+    function plugin:queueDashboardLaunch()
+        if not launch_pending then return false end
+        launch_pending = false
+        self.dashboard_booklet = true
+        self:traceDashboardLaunch("dashboard auto-start queued")
+        local function launch()
+            if self.dashboard_launch_task ~= launch then return end
+            self.dashboard_launch_task = nil
+            self:startLandscape()
+        end
+        self.dashboard_launch_task = launch
+        UIManager:nextTick(launch)
+        return true
+    end
+
     function plugin:startLandscape()
-        if self.landscape_session or self.auto_refresh_enabled or self.image_widget then return end
+        self:traceDashboardLaunch("dashboard initialization started")
+        if self.landscape_session or self.image_widget or
+            (self.auto_refresh_enabled and not self.dashboard_booklet) then
+            self:traceDashboardLaunch("dashboard initialization skipped because a display session is active")
+            return
+        end
         local base = privateBase(self.settings.base_url)
         local token = self.settings.api_key
         if not Device:isTouchDevice() or not base or not token or token == "" then
+            self:traceDashboardLaunch("dashboard initialization rejected device or settings")
             self:showError("Interactive dashboard requires a touchscreen, a private IPv4 HTTP Base URL and an API key.")
             return
         end
-        local session = { base = base, token = token }
+        local ok, revision = pcall(function() return require("version"):getCurrentRevision() end)
+        logger.info("TRMNL landscape: starting; KOReader revision", ok and revision or "unknown")
+        local session = { base = base, token = token, sleep_image = plugin_dir .. "sleep.png" }
+        session.suspend_timeout = function()
+            if self.landscape_session ~= session or not session.suspend_requested then return end
+            clearSuspendRequest(session)
+            finishSleep(session)
+            logger.warn("TRMNL landscape: no Suspend event; power button can be retried")
+            if not session.suspended and not session.closing then
+                if session.power then session.power.resume() end
+                schedule(session)
+            end
+        end
         session.refresh = function()
             session.pending = nil
             local frame = session.frame
@@ -232,6 +425,9 @@ function Landscape.attach(plugin)
         end
         self.portrait_generation = (self.portrait_generation or 0) + 1
         self.landscape_session = session
+        session.uninstall_screensaver = Sleep.install(session, function()
+            return self.landscape_session == session and session.widget ~= nil and not session.closing
+        end)
         fetch(self, session, "todo", 1)
     end
 
@@ -244,7 +440,7 @@ function Landscape.attach(plugin)
         table.insert(menu_items.trmnl.sub_item_table, 2, {
             text = "Stop interactive landscape dashboard",
             show_func = function() return self.landscape_session ~= nil end,
-            callback = function() stop(self) end,
+            callback = function() stop(self, "menu") end,
         })
     end
 
@@ -256,29 +452,31 @@ function Landscape.attach(plugin)
     end
 
     function plugin:startAutoRefresh()
-        if not self.landscape_session then return startAutoRefresh(self) end
+        if not self.landscape_session and not self.dashboard_booklet then return startAutoRefresh(self) end
     end
 
     function plugin:onSuspend()
         local session = self.landscape_session
-        if session then
-            session.suspended = true
-            session.pending = nil
-            UIManager:unschedule(session.refresh)
-        end
+        if session then lifecycle(self, session, true, "plugin") end
         onSuspend(self)
     end
 
     function plugin:onResume()
         local session = self.landscape_session
-        if not session then return onResume(self) end
-        session.suspended = false
-        schedule(session)
+        if not session then
+            if not self.dashboard_booklet then return onResume(self) end
+            return
+        end
+        lifecycle(self, session, false, "plugin")
     end
 
     function plugin:onCloseWidget()
-        stop(self)
-        onCloseWidget(self)
+        if self.dashboard_launch_task then
+            UIManager:unschedule(self.dashboard_launch_task)
+            self.dashboard_launch_task = nil
+        end
+        stop(self, "plugin close")
+        if not self.dashboard_booklet then onCloseWidget(self) end
     end
 end
 

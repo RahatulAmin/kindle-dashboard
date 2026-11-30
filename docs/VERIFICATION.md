@@ -77,3 +77,41 @@ The first physical takeover displayed the dashboard. The user reported that a sh
 On the physical PW2, the previous build detected KEY_POWER, restarted the framework, received two successful LIPC request statuses, and released the session claim. Home still did not visibly repaint.
 
 The updated package passed all 42 backend and native tests. Tests interrupt an in-flight mock draw and verify draw → clear → start → Home ordering. They also verify that an already-running framework is reused, a reported sleeping Kindle defers navigation, user-storage loss does not block recovery, and the 120-second fallback remains active. The ZIP integrity check passed. A new physical trial must still verify the visible result.
+
+## Phase 4 community release candidate
+
+The fresh install ran from a temporary Ubuntu 24.04 source copy with a new
+virtual environment, node_modules, SQLite database, administrator, and device
+key. The app listened on a temporary loopback port. Python 3.12.3, Node
+26.13.1, and npm 11.20.0 were used.
+
+| Check | Result |
+| --- | --- |
+| Fresh install | Python and npm dependencies installed. TypeScript passed and Vite built the admin frontend. |
+| Live smoke test | Storage setup, migration through `0004`, administrator CLI setup and HTTP login, static frontend, Kindle test and portrait images, authenticated 1024 × 758 landscape frame, task completion and verified online backup passed. |
+| Timezones | Montréal, London, Dhaka and Sydney passed clock, date, deadline and prayer cache checks around a UTC month boundary. AlAdhan returned a complete November schedule for all four city and timezone pairs. |
+| Regressions | All 81 backend tests and the KOReader Lua regression script passed. Compose configuration validated. |
+| Archives | Current and historical Kindle ZIPs passed integrity and entry checks. The published v0.3.0 attachment matched the audited repository ZIP byte for byte. |
+| Privacy | Redacted credential scans found no matches in the candidate source, all 26 reachable commits or extracted archives. OCR covered 67 current and historical PNG files, including ZIP contents. The preview text is generated from sample data. Git history retains historical workstation and storage references and author metadata. |
+| Licensing | Project MIT, upstream TRMNL MIT and Noto Sans OFL notices are included with their respective files. The earlier Muse bitmap and previews that used it remain reachable in history. Its redistribution rights are unverified. The candidate tree uses new project artwork and regenerated previews. |
+
+The updated candidate has only been exercised through software tests. The
+physical reference test predates this candidate and used a Paperwhite 2
+with firmware 5.12.2. A repeat on the matching archive would verify device
+sleep, wake and touch behavior. The optional Docker and systemd paths were
+not deployed during this run. Publication remains held for the historical
+artwork review.
+
+## v0.4.0 Paperwhite 2 Home launcher
+
+The corrected launcher opened the dashboard from the library on the physical
+Paperwhite 2 (6th generation) running firmware 5.12.2 and KOReader. A separate
+on-device check from the framework identity verified that the installed MKK
+helper reaches effective UID 0 and can access the framebuffer, console and
+read-only firewall listing.
+
+The installation ZIP matches the previous launcher-fix bundle byte for byte
+for the runtime files and the unpacked installer and rollback payloads.
+The final build updates the included instructions. The legacy full-screen
+KUAL extension is outside the installation ZIP, and the broader staging
+checklist remains available for further device and firmware testing.

@@ -1,72 +1,44 @@
-# Permanent NAS deployment
+# Optional Linux service and backups
 
-Phase 3A runs as the unprivileged account that owns the checkout. The user service runs on port 8765 and a separate user timer takes an online SQLite backup each day. The isolated port 8766 test instance can stay available during cutover.
+The [README](../README.md) installs and starts the app in a terminal. Once that
+works, you can use systemd to start it automatically and schedule backups. Use
+the same unprivileged Linux account that installed the app.
 
-## Configuration and startup
+## Storage
 
-Use the existing Everything1 checkout and its sibling directories:
-
-| Path relative to the checkout | Purpose |
-|---|---|
-| `../config/dashboard.env` | Private permanent settings and device key, mode 600 |
-| `../data/db/dashboard.sqlite3` | Existing permanent database |
-| `../data/photos/`, `../data/processed/` | Media directories |
-| `../data/backups/` | Verified daily backups |
-| `../data/backups/snapshots/` | Pre-deployment and other manual snapshots |
-| `../logs/dashboard.jsonl` | Application logs plus three rotating files |
-
-Install backend and frontend dependencies using the README, then build the frontend with `npm --prefix frontend run build`. Verify that Everything1 is mounted at boot using your system's mount configuration.
-
-Use the following fields in the private settings file. Substitute the NAS’s private IPv4 address and absolute paths. Generate `TRMNL_ACCESS_TOKEN` with `.venv/bin/python -c 'from secrets import token_urlsafe; print(token_urlsafe(32))'` in a private NAS terminal. This key authorizes Kindle reads and the scoped completion endpoint.
+By default, the checkout contains `data/db/dashboard.sqlite3`, `data/backups/`
+and `logs/`. When upgrading a version that kept data beside the checkout, put
+the existing absolute paths in `.env` before starting the updated app.
 
 ```dotenv
-APP_HOST=<NAS-private-IPv4>
-APP_PORT=8765
-PERSISTENT_DATA_DIR=<storage>/data
-DATABASE_PATH=<storage>/data/db/dashboard.sqlite3
-LOG_DIR=<storage>/logs
-LOG_DESTINATION=file
-ADMIN_COOKIE_SECURE=false
-TRMNL_ACCESS_TOKEN=<generated-device-key>
+PERSISTENT_DATA_DIR=/path/to/existing/data
+LOG_DIR=/path/to/existing/logs
+# DATABASE_PATH=/path/to/existing/data/db/dashboard.sqlite3
 ```
 
-Restrict the service to a trusted LAN. Plain HTTP exposes passwords, the session cookie, the Kindle key, and dashboard contents to network observers. `ADMIN_COOKIE_SECURE=false` is required for the admin login on LAN HTTP. Do not port-forward or expose it publicly. The existing portrait PNG is reachable by LAN clients when Kindle sharing is enabled.
+Use `DATABASE_PATH` if the database is outside the default `db/` subdirectory.
+Keep `.env` private and run `bash scripts/prepare-storage.sh` before startup.
+For an external disk, make sure it is mounted before starting the service.
+Keep any mount checks already installed on an existing deployment.
 
-From the checkout, install the supplied systemd user units. This example assumes the deployment paths contain no spaces or shell metacharacters.
+## Install the user units
+
+After stopping the foreground server, run from the checkout. This example
+assumes the checkout path has no spaces or shell metacharacters.
 
 ```bash
-mount_dir=$(findmnt -n -o TARGET --target "$PWD")
-test "$mount_dir" != / && mountpoint -q "$mount_dir" || exit 1
-storage_dir=$(dirname "$PWD")
-install -d -m 700 "$storage_dir/config" "$storage_dir/data/db" \
-  "$storage_dir/data/photos" "$storage_dir/data/processed" \
-  "$storage_dir/data/backups" "$storage_dir/logs"
 install -d -m 700 "$HOME/.config/systemd/user"
 for unit in deploy/systemd/kindle-dashboard*; do
-  sed -e "s|@PROJECT@|$PWD|g" -e "s|@STORAGE@|$storage_dir|g" \
-    -e "s|@MOUNT@|$mount_dir|g" "$unit" > "$HOME/.config/systemd/user/${unit##*/}"
+  sed "s|@PROJECT@|$PWD|g" "$unit" > "$HOME/.config/systemd/user/${unit##*/}"
 done
 systemctl --user daemon-reload
-loginctl enable-linger "$(id -un)"
 systemctl --user enable --now kindle-dashboard.service kindle-dashboard-backup.timer
 ```
 
-Linger activates the user manager before login. The application retries if the mount or configured LAN listener is unavailable. The backup job retries after boot-time mount failures. Application file logs rotate at 2 MB with three retained files. The units also rate-limit writes to the system journal.
+If your Linux configuration allows it, `loginctl enable-linger "$(id -un)"`
+keeps the user manager active after logout and starts it at boot.
 
-## Administrator and Kindle
-
-Existing administrator hashes stay in the database. If the admin page reports setup is required, run the following in a private terminal from the permanent checkout. Enter your new password only at the local prompt. Then use a browser to visit `http://<NAS-private-IPv4>:8765/` and sign in.
-
-```bash
-set -a
-. ../config/dashboard.env
-set +a
-PYTHONPATH=backend .venv/bin/python -m app.setup_admin admin
-```
-
-Use **TRMNL Display → Configure TRMNL** in KOReader. Set Base URL to `http://<NAS-private-IPv4>:8765`, set API Key to the private persistent token, and leave the MAC address automatic with header name `ID`. If an `apikey.txt` file is present in the plugin folder, it overrides the dialog key at startup. Use only one key source. The [installation ZIP and orientation notes](PHASE3A.md) describe the interactive plugin.
-
-## Management and backups
+## Manage the service
 
 ```bash
 systemctl --user status kindle-dashboard.service
@@ -74,17 +46,25 @@ systemctl --user restart kindle-dashboard.service
 journalctl --user -u kindle-dashboard.service -n 50
 systemctl --user list-timers kindle-dashboard-backup.timer
 systemctl --user start kindle-dashboard-backup.service
-journalctl --user -u kindle-dashboard-backup.service -n 50
 ```
 
-The timer runs daily at 03:30 America/Toronto and catches up after downtime. SQLite’s online backup API writes to a private temporary file and checks integrity before replacing that day’s backup. The 14 newest daily files are retained. Timestamped snapshots and older legacy backup names are outside the daily rotation. See [SQLite restore and rollback](DATABASE.md).
+The timer runs daily at 03:30 in the server's local timezone and catches up
+after downtime. SQLite backups are checked before replacing the daily copy.
+See the [database guide](DATABASE.md) for snapshots and rollback.
 
-## Rollback
+## Optional Docker Compose
 
-Stop the permanent user service and backup timer first:
+The bundled Compose configuration uses Linux host networking. Set `APP_UID`
+and `APP_GID` in `.env` to the account that owns the host directories and
+create the configured data and log directories before starting. By default
+these are `./data` and `./logs`. Compose always stores its database at
+`db/dashboard.sqlite3` inside the data directory. Set a private device token
+and trusted LAN address as described in the README.
 
 ```bash
-systemctl --user stop kindle-dashboard.service kindle-dashboard-backup.timer kindle-dashboard-backup.service
+umask 077
+mkdir -p data/db logs
+docker compose build
+docker compose run --rm app python -m app.setup_admin admin
+docker compose up -d
 ```
-
-To use the isolated test instance during rollback, point KOReader to the previously saved port 8766 Base URL and test API key. To roll application code back while keeping the permanent database, use a separate stable checkout at `v0.2.0` with a built frontend. Load the permanent settings shown above, then run `PYTHONPATH=backend .venv/bin/python -m app` in that checkout. Both versions use database revision `0002`. Restore a pre-deployment snapshot only when you want to discard database changes made after it was taken. The temporary test instance can continue on port 8766 throughout.

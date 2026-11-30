@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 from tempfile import NamedTemporaryFile
+from zoneinfo import ZoneInfo
 
 from app.core.config import Settings
 from app.services.dashboard import TORONTO
@@ -15,14 +16,14 @@ DAILY_NAME = re.compile(r"dashboard-[0-9]{4}-[0-9]{2}-[0-9]{2}\.sqlite3")
 RETENTION = 14
 
 
-def backup_database(source: Path, directory: Path, *, snapshot: bool = False) -> Path:
+def backup_database(source: Path, directory: Path, *, snapshot: bool = False, timezone: ZoneInfo = TORONTO) -> Path:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / ".backup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if snapshot:
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         else:
-            stamp = datetime.now(TORONTO).date().isoformat()
+            stamp = datetime.now(timezone).date().isoformat()
         destination = directory / f"dashboard-{stamp}.sqlite3"
         with NamedTemporaryFile(prefix=".dashboard-", suffix=".part", dir=directory,
                                 delete=False) as temporary_file:
@@ -55,7 +56,8 @@ def main():
     directory = settings.persistent_data_dir / "backups"
     if options.snapshot:
         directory /= "snapshots"
-    print(backup_database(settings.sqlite_path, directory, snapshot=options.snapshot))
+    print(backup_database(settings.sqlite_path, directory, snapshot=options.snapshot,
+                          timezone=ZoneInfo(settings.app_timezone)))
 
 
 if __name__ == "__main__":

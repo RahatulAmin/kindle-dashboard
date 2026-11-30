@@ -8,6 +8,9 @@ from itertools import combinations
 import json
 import sqlite3
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -25,20 +28,23 @@ from app.services.weather import Weather
 from app.setup_admin import create_admin
 
 
-def month_fixtures(month, fajr_hour=6):
+def month_fixtures(month, fajr_hour=6, timezone=TORONTO):
     year, month_number = map(int, month.split("-"))
     for day in range(1, monthrange(year, month_number)[1] + 1):
-        local = datetime(year, month_number, day, tzinfo=TORONTO)
+        local = datetime(year, month_number, day, tzinfo=timezone)
         yield local, [
             local.replace(hour=hour, minute=day).isoformat() for hour in (fajr_hour, 12, 15, 17, 19)
         ]
 
 
-def schedules(month, fajr_hour=6):
-    return {
-        local.date().isoformat(): [datetime.fromisoformat(value).astimezone(UTC).isoformat() for value in times]
-        for local, times in month_fixtures(month, fajr_hour)
-    }
+def schedules(month, fajr_hour=6, timezone=TORONTO):
+    days = {}
+    sunrises = {}
+    for local, times in month_fixtures(month, fajr_hour, timezone):
+        day = local.date().isoformat()
+        days[day] = [datetime.fromisoformat(value).astimezone(UTC).isoformat() for value in times]
+        sunrises[day] = local.replace(hour=8, minute=local.day).astimezone(UTC).isoformat()
+    return {**days, "sunrise": sunrises}
 
 
 def test_aladhan_month_timezone_and_calculation_parameters(monkeypatch):
@@ -49,7 +55,10 @@ def test_aladhan_month_timezone_and_calculation_parameters(monkeypatch):
         rows = [{
             "date": {"gregorian": {"date": local.strftime("%d-%m-%Y")}},
             "meta": {"timezone": TORONTO.key},
-            "timings": dict(zip(prayers.PRAYERS, values, strict=True)),
+            "timings": {
+                **dict(zip(prayers.PRAYERS, values, strict=True)),
+                "Sunrise": local.replace(hour=8, minute=local.day).isoformat(),
+            },
         } for local, values in month_fixtures("2026-03")]
         return BytesIO(json.dumps({"code": 200, "data": rows}).encode())
 
@@ -67,30 +76,42 @@ def test_aladhan_month_timezone_and_calculation_parameters(monkeypatch):
     assert result["2026-03-07"][0].startswith("2026-03-07T11:07")
     assert result["2026-03-08"][0].startswith("2026-03-08T10:08")
     assert prayers.time_label(datetime.fromisoformat(result["2026-03-08"][0])) == "6:08 AM"
+    assert result["sunrise"]["2026-03-07"].startswith("2026-03-07T13:07")
+    assert result["sunrise"]["2026-03-08"].startswith("2026-03-08T12:08")
 
 
-def test_midnight_next_prayer_and_month_boundary(tmp_path, monkeypatch):
+def test_current_prayer_through_midnight_and_month_boundary(tmp_path, monkeypatch):
     db = Database(tmp_path / "prayers.sqlite3")
     db.migrate()
     config = prayers.PrayerPreferences(enabled=True, school=0)
     midnight_eve = datetime(2026, 11, 30, 23, 59, tzinfo=TORONTO)
-    monkeypatch.setattr(prayers, "fetch_month", lambda _, month: schedules(month))
+    monkeypatch.setattr(prayers, "fetch_month", lambda _, month, timezone: schedules(month))
     assert prayers.PrayerCache().refresh(db, config, midnight_eve)
     with db.sessions() as session:
         before = prayers.prayer_day(session, config, midnight_eve)
         assert before.today[0] == "6:30 AM"
-        assert before.next_name == "Fajr" and before.tomorrow and before.next_time == "6:01 AM"
+        assert before.current_name == "Isha"
         midnight = datetime(2026, 12, 1, tzinfo=TORONTO)
         after = prayers.prayer_day(session, config, midnight)
-        assert after.next_name == "Fajr" and not after.tomorrow and after.today[0] == "6:01 AM"
-        exact = prayers.prayer_day(session, config, midnight.replace(hour=6, minute=1))
-        assert exact.next_name == "Fajr"
-        assert prayers.prayer_day(session, config, midnight.replace(hour=6, minute=2)).next_name == "Dhuhr"
+        assert after.current_name == "Isha" and after.today[0] == "6:01 AM"
+        previous = "Isha"
+        for name, hour in zip(prayers.PRAYERS, (6, 12, 15, 17, 19), strict=True):
+            just_before = midnight.replace(hour=hour, minute=0, second=59)
+            onset = midnight.replace(hour=hour, minute=1)
+            expected = None if name == "Dhuhr" else previous
+            assert prayers.prayer_day(session, config, just_before).current_name == expected
+            assert prayers.prayer_day(session, config, onset).current_name == name
+            previous = name
+        sunrise = midnight.replace(hour=8, minute=1)
+        assert prayers.prayer_day(session, config, sunrise.replace(minute=0, second=59)).current_name == "Fajr"
+        assert prayers.prayer_day(session, config, sunrise).current_name == "Sunrise"
+        assert prayers.prayer_day(session, config, sunrise.replace(minute=30, second=59)).current_name == "Sunrise"
+        assert prayers.prayer_day(session, config, sunrise.replace(minute=31)).current_name is None
         session.delete(session.get(PrayerMonth, (config.cache_key(), "2026-12")))
         session.commit()
-        missing = prayers.prayer_day(session, config, midnight_eve)
-        assert missing.tomorrow and missing.next_time is None
-        assert prayers.prayer_day(session, config, midnight).today == ("--:--",) * 5
+        assert prayers.prayer_day(session, config, midnight_eve).current_name == "Isha"
+        missing = prayers.prayer_day(session, config, midnight)
+        assert missing.today == ("--:--",) * 5 and missing.current_name is None
     db.close()
 
 
@@ -99,12 +120,12 @@ def test_fall_dst_offline_restart_and_setting_changes(tmp_path, monkeypatch):
     db = Database(path)
     db.migrate()
     calls = []
-    def fetch(config, month):
+    def fetch(config, month, timezone):
         calls.append((config.cache_key(), month))
         return schedules(month, fajr_hour=6 + config.school)
     monkeypatch.setattr(prayers, "fetch_month", fetch)
     initial = prayers.PrayerPreferences(enabled=True, school=0)
-    now = datetime(2026, 11, 1, 10, 30, tzinfo=UTC)
+    now = datetime(2026, 11, 1, 11, 30, tzinfo=UTC)
     cache = prayers.PrayerCache()
     assert cache.refresh(db, initial, now)
     assert cache.refresh(db, initial, now)
@@ -125,7 +146,21 @@ def test_fall_dst_offline_restart_and_setting_changes(tmp_path, monkeypatch):
     with reopened.sessions() as session:
         assert prayers.prayer_preferences(session) == initial
         result = prayers.prayer_day(session, initial, now, include_update=True)
-        assert result.today[0] == "6:01 AM" and result.next_name == "Fajr" and result.updated_at
+        assert result.today[0] == "6:01 AM" and result.current_name == "Fajr" and result.updated_at
+        assert result.sunrise == "8:01 AM"
+        for month in prayers.months_to_cache(now):
+            row = session.get(PrayerMonth, (initial.cache_key(), month))
+            row.days = {day: values for day, values in row.days.items() if day != "sunrise"}
+        session.commit()
+    assert not cache.refresh(reopened, initial, now)
+    with reopened.sessions() as session:
+        legacy = prayers.prayer_day(session, initial, now)
+        assert legacy.sunrise == "--:--" and legacy.today == result.today
+    monkeypatch.setattr(prayers, "fetch_month", fetch)
+    assert prayers.PrayerCache().refresh(reopened, initial, now)
+    with reopened.sessions() as session:
+        assert prayers.prayer_day(session, initial, now).sunrise == "8:01 AM"
+    monkeypatch.setattr(prayers, "fetch_month", offline)
     alternates = initial.model_copy(update={"school": 1})
     assert not cache.refresh(reopened, alternates, now)
     assert not cache.refresh(reopened, alternates, now)
@@ -143,7 +178,7 @@ def test_fall_dst_offline_restart_and_setting_changes(tmp_path, monkeypatch):
 def test_admin_frame_geometry_and_device_actions(tmp_path, monkeypatch):
     path = tmp_path / "prayers.sqlite3"
     settings = Settings(_env_file=None, database_path=path, trmnl_access_token="fixture")
-    monkeypatch.setattr(prayers, "fetch_month", lambda _, month: schedules(month))
+    monkeypatch.setattr(prayers, "fetch_month", lambda _, month, timezone: schedules(month))
     app = create_app(settings)
     app.state.weather.get = lambda _: Weather("unavailable")
     with TestClient(app, base_url="https://testserver") as client:
@@ -168,9 +203,14 @@ def test_admin_frame_geometry_and_device_actions(tmp_path, monkeypatch):
         assert sum(region["action"] == "complete" for region in plain["regions"]) == task_page_size(False) == 6
         enabled = {**defaults, "enabled": True, "school": 1}
         assert client.put(location, headers=csrf, json=enabled).status_code == 200
-        assert client.post(location + "/refresh", headers=csrf).status_code == 200
+        refreshed = client.post(location + "/refresh", headers=csrf)
+        assert refreshed.status_code == 200
+        schedule = refreshed.json()["data"]
+        assert list(schedule["today"]) == ["Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha"]
+        day = date.fromisoformat(schedule["date"]).day
+        assert schedule["today"]["Sunrise"] == f"8:{day:02} AM"
         view = client.get(location).json()["data"]
-        assert view["last_updated_at"] and view["today"]["Fajr"] != "--:--"
+        assert view["last_updated_at"] and view["today"]["Sunrise"] != "--:--"
         values = client.get(url + "?number=2", headers=device).json()
         action_regions = [region for region in values["regions"] if region["action"] == "complete"]
         assert len(action_regions) == task_page_size(True) == 5
@@ -216,15 +256,86 @@ def test_admin_frame_geometry_and_device_actions(tmp_path, monkeypatch):
 
 def test_same_noninteractive_strip_and_highlight_on_all_pages():
     now = datetime(2026, 11, 25, 12, 30, tzinfo=TORONTO)
-    salat = prayers.PrayerDay(("6:00 AM", "12:00 PM", "3:00 PM", "5:00 PM", "7:00 PM"), "Asr")
+    salat = prayers.PrayerDay(("6:00 AM", "12:00 PM", "3:00 PM", "5:00 PM", "7:00 PM"), "Asr", sunrise="8:00 AM")
     def strip(page, values):
         with Image.open(BytesIO(render_landscape(page, now, "Montréal", Weather("unavailable"), prayers=values))) as png:
             return png.crop((0, PRAYER_Y, WIDTH, NAV_Y))
     strips = [strip(page, salat) for page in ("todo", "calendar", "pomodoro")]
     assert strips[0].tobytes() == strips[1].tobytes() == strips[2].tobytes()
-    assert [strips[0].getpixel((index * WIDTH // 5 + 10, 12)) for index in range(5)] == [255, 255, 0, 255, 255]
-    tomorrow = strip("todo", prayers.PrayerDay(salat.today, "Fajr", True, "6:05 AM"))
-    assert tomorrow.getpixel((10, 12)) == 0
-    assert tomorrow.tobytes() != strip("todo", prayers.PrayerDay(salat.today, "Fajr")).tobytes()
+    assert [strips[0].getpixel((index * WIDTH // 6 + 10, 12)) for index in range(6)] == [255, 255, 255, 0, 255, 255]
+    sunrise_selected = strip("todo", prayers.PrayerDay(salat.today, "Sunrise", sunrise=salat.sunrise))
+    assert [sunrise_selected.getpixel((index * WIDTH // 6 + 10, 12)) for index in range(6)] == [
+        255, 0, 255, 255, 255, 255,
+    ]
+    after_sunrise = strip("todo", prayers.PrayerDay(salat.today, sunrise=salat.sunrise))
+    assert all(after_sunrise.getpixel((index * WIDTH // 6 + 10, 12)) == 255 for index in range(6))
+    sunrise_cell = (WIDTH // 6 + 1, 0, WIDTH // 3, NAV_Y - PRAYER_Y)
+    legacy = strip("todo", prayers.PrayerDay(salat.today, salat.current_name))
+    assert strips[0].crop(sunrise_cell).tobytes() != legacy.crop(sunrise_cell).tobytes()
     offline = strip("todo", prayers.PrayerDay())
-    assert all(offline.getpixel((index * WIDTH // 5 + 10, 12)) == 255 for index in range(5))
+    assert all(offline.getpixel((index * WIDTH // 6 + 10, 12)) == 255 for index in range(6))
+
+@pytest.mark.parametrize(("zone", "local_date", "countdown", "clock"), [
+    ("America/Toronto", "2026-03-31", 1, ("7:30", "PM")),
+    ("Europe/London", "2026-04-01", 0, ("12:30", "AM")),
+    ("Asia/Dhaka", "2026-04-01", 0, ("5:30", "AM")),
+    ("Australia/Sydney", "2026-04-01", 0, ("10:30", "AM")),
+])
+def test_web_timezone_controls_deadlines_prayers_and_landscape(tmp_path, monkeypatch, zone, local_date, countdown, clock):
+    from app.api import kindle_landscape
+    from app.api.v1 import prayer_times as prayer_api
+    from app.rendering.landscape import date_clock
+    from app.services import dashboard
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 31, 23, 30, tzinfo=UTC).astimezone(tz)
+
+    for module in (kindle_landscape, prayer_api, dashboard):
+        monkeypatch.setattr(module, "datetime", FixedClock)
+    fetched = []
+
+    def fetch(config, month, timezone):
+        fetched.append((month, timezone.key))
+        return schedules(month, timezone=timezone)
+
+    monkeypatch.setattr(prayers, "fetch_month", fetch)
+    real_render = kindle_landscape.render_landscape
+
+    def render(page, now, *args, **kwargs):
+        assert now.date().isoformat() == local_date
+        assert date_clock(now, now.tzinfo)[-2:] == clock
+        assert kwargs["prayers"].today[0] == f"6:{now.day:02} AM"
+        return real_render(page, now, *args, **kwargs)
+
+    monkeypatch.setattr(kindle_landscape, "render_landscape", render)
+    app = create_app(Settings(_env_file=None, database_path=tmp_path / "timezone.sqlite3",
+                              trmnl_access_token="fixture"))
+    app.state.weather.get = lambda _: Weather("unavailable")
+    with TestClient(app, base_url="https://testserver") as client:
+        create_admin(app.state.database, "admin", "a temporary password")
+        login = client.post("/api/v1/auth/login", headers={"X-Kindle-Admin": "1"},
+                            json={"username": "admin", "password": "a temporary password"})
+        csrf = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+        prefs = client.get("/api/v1/settings").json()["data"]
+        prefs["weather"]["timezone"] = zone
+        prefs["kindle_data_enabled"] = True
+        assert client.put("/api/v1/settings", headers=csrf, json=prefs).status_code == 200
+
+        deadline = client.post("/api/v1/deadlines", headers=csrf,
+                               json={"title": "Deadline", "due_date": "2026-04-01"})
+        assert deadline.json()["data"]["days_until"] == countdown
+        path = "/api/v1/prayer-times"
+        prayer_config = client.get(path).json()["data"]["preferences"]
+        assert client.put(path, headers=csrf, json={**prayer_config, "enabled": True, "school": 0}).status_code == 200
+        schedule = client.get(path).json()["data"]
+        assert (schedule["timezone"], schedule["date"]) == (zone, local_date)
+        assert fetched[0] == (local_date[:7], zone)
+        assert schedule["today"]["Fajr"] == f"6:{int(local_date[-2:]):02} AM"
+        frame = client.get("/api/kindle/landscape/frame", headers={"access-token": "fixture"})
+        assert frame.status_code == 200
+
+        config = prayers.PrayerPreferences(school=0)
+        if zone != TORONTO.key:
+            assert config.cache_key(ZoneInfo(zone)) != config.cache_key()
