@@ -6,7 +6,7 @@
 
 See the [setup and rollback guide](MUSE_CONNECTOR.md), the [connector prompt](MUSE_CONNECTOR_PROMPT.md), and the [beginner installation guide](../README.md).
 
-The staging relay accepted a versioned deadline update and rejected a stale update. The original deadline was restored. The physical Kindle framebuffer confirmed all three briefing priorities and a Muse badge count of 3. Todo, Calendar and the completion/reopen round trip remain open for physical acceptance. The staging Calendar endpoint rendered the synthetic deadline. The full dashboard and poller suite passed 89 tests, and the isolated workerd/D1 end-to-end rehearsal passed. Production deployment requires separate approval and fresh credentials.
+The live staging relay accepted a versioned deadline update, rejected a stale update, and restored the original deadline. Framebuffer captures from the physical Paperwhite 2 confirmed the staging task in Todo, the upcoming deadline in Calendar, all three Muse priorities, and a badge count of 3. A physical tap completed the task, the staging relay reported it checked, and reopening it through the relay cleared the checkbox on the next Kindle refresh. The full dashboard and poller suite passed 89 tests. The isolated workerd/D1 end-to-end rehearsal, frontend build and type check, Lua harness, shell checks, and Compose validation also passed. Production deployment requires separate approval and fresh credentials.
 
 [Paperwhite 2 installation ZIP](../kindle-koreader/kindle-dashboard-pw2-v0.5.0.zip) SHA-256
 
