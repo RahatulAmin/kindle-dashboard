@@ -198,13 +198,25 @@ Use these steps on the verified Paperwhite 2 setup with working MRPI and MKK.
 
 ### Optional SSH diagnostics
 
-You can install and run the dashboard over USB without SSH. For a failed Home launch, try the included USB log exporter first. If you already maintain USBNetwork on the Kindle and prefer SSH, keep it on USB or a trusted private network, use public-key authentication, keep your private key on your computer, and verify the Kindle's SSH host key. Disable Wi-Fi SSH and automatic startup unless your setup needs them. Follow the authentication options in the [USBNetwork package documentation](https://www.mobileread.com/forums/showthread.php?t=225030).
+You can install and run the dashboard over USB without SSH. For a failed Home launch, try the included USB log exporter first. If you prefer SSH, use the compatible USBNetwork package and its README to install it and configure key authentication. Use USB networking for diagnostics and keep Wi-Fi SSH and automatic startup disabled. [USBNetwork downloads and documentation](https://www.mobileread.com/forums/showthread.php?t=225030)
 
-Use your own key and the device address and port configured for your connection:
+1. On your computer, generate a dedicated key. Choose a passphrase when prompted.
 
-```bash
-ssh -i ~/.ssh/your_kindle_key -p YOUR_SSH_PORT root@YOUR_KINDLE_IP 'tail -n 40 /var/tmp/kindle-dashboard.log'
-```
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/your_kindle_key
+   ```
+
+2. In USB storage mode, add the contents of `your_kindle_key.pub` as a new line in the Kindle's `usbnet/etc/authorized_keys`. Keep the private key on your computer. Check the USBNetwork README for key support on your installed version.
+3. Eject the Kindle and enable USB networking as described in the package README. Configure your computer's new USB network adapter for the package's subnet. With the standard Paperwhite USBNetwork defaults, use `192.168.15.201/24` for the computer and `192.168.15.244` for the Kindle.
+4. Connect using your configured address and port. Verify the Kindle's host key before accepting it. Here is a log check for the default USB address and port.
+
+   ```bash
+   ssh -o PasswordAuthentication=no -o IdentitiesOnly=yes \
+     -i ~/.ssh/your_kindle_key root@192.168.15.244 \
+     'tail -n 40 /var/tmp/kindle-dashboard.log'
+   ```
+
+5. When done, turn off USB networking to return the Kindle to USB storage mode.
 
 ## Optional features
 
