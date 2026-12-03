@@ -69,6 +69,32 @@ def serve(database, port):
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 
+def check_preview_layout(page, width, height, *, overview=False):
+    """The screenshot must keep its native proportions and never overflow."""
+    page.set_viewport_size({"width": width, "height": height})
+    layout = page.evaluate("""() => {
+        const bounds = selector => {
+            const {width, height, top, bottom} = document.querySelector(selector).getBoundingClientRect();
+            return {width, height, top, bottom};
+        };
+        return {scrollWidth: document.documentElement.scrollWidth,
+                main: bounds('.workspace-main'),
+                bezel: bounds('.kindle-bezel'),
+                tabs: bounds('.preview-tabs'),
+                screen: bounds('.kindle-screen')};
+    }""")
+    assert layout["scrollWidth"] <= width, (width, height, layout)
+    assert layout["main"]["width"] <= 1121, layout
+    assert layout["bezel"]["width"] <= 561, layout
+    assert abs(layout["tabs"]["width"] - layout["bezel"]["width"]) < 1, layout
+    screen = layout["screen"]
+    assert abs(screen["width"] / screen["height"] - 1024 / 758) < .015, layout
+    if overview and height >= 720 and (width >= 901 or height >= 844):
+        assert layout["bezel"]["bottom"] <= height, layout
+    print(f"{width}×{height}: preview {layout['bezel']['width']:.0f}px wide, "
+          f"bottom {layout['bezel']['bottom']:.0f}px, no horizontal overflow")
+
+
 def exercise(base, chromium, screenshots):
     from playwright.sync_api import sync_playwright, expect
 
@@ -84,8 +110,16 @@ def exercise(base, chromium, screenshots):
         expect(page.get_by_role("heading", name="Dashboard overview")).to_be_visible()
         preview = page.get_by_role("region", name="Interactive Kindle preview")
         expect(preview.get_by_role("button", name="Complete Draft research abstract")).to_be_enabled()
+        for width, height in ((2560, 1440), (1920, 1080), (1440, 900), (1366, 768),
+                              (1280, 720), (1024, 768), (768, 1024), (390, 844), (320, 640)):
+            check_preview_layout(page, width, height, overview=True)
+        page.set_viewport_size({"width": 1366, "height": 768})
+        if screenshots:
+            page.screenshot(path=screenshots / "laptop.png", full_page=True)
+        page.set_viewport_size({"width": 1440, "height": 900})
         if screenshots:
             page.screenshot(path=screenshots / "desktop.png", full_page=True)
+        page.set_viewport_size({"width": 1366, "height": 768})
         for verb, inverse, expected in (("Complete", "Reopen", True), ("Reopen", "Complete", False)):
             preview.get_by_role("button", name=verb + " Draft research abstract").click()
             expect(preview.get_by_role("button", name=inverse + " Draft research abstract")).to_be_enabled()
@@ -113,6 +147,9 @@ def exercise(base, chromium, screenshots):
         page.get_by_role("link", name="Kindle Display", exact=True).click()
         expect(page.get_by_role("heading", name="Kindle Display", exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Open Todo")).to_be_enabled()
+        for width, height in ((2560, 1440), (1366, 768), (390, 844), (320, 640)):
+            check_preview_layout(page, width, height)
+        page.set_viewport_size({"width": 1440, "height": 900})
         page.get_by_role("link", name="Widgets", exact=True).click()
         expect(page.get_by_role("button", name="Open Todo")).to_be_enabled()
         for visible in (False, True):
@@ -122,7 +159,21 @@ def exercise(base, chromium, screenshots):
         page.get_by_role("link", name="Muse Briefing", exact=True).click()
         expect(page.get_by_role("heading", name="Today's priorities", exact=True)).to_be_visible()
         expect(preview.locator("img")).to_have_attribute("alt", "Kindle Muse screen, page 1")
-        page.get_by_role("link", name="Overview", exact=True).click()
+        for width, height in ((2560, 1440), (320, 640)):
+            page.set_viewport_size({"width": width, "height": height})
+            for route, title in (("tasks", "Tasks"), ("deadlines", "Deadlines"),
+                                 ("briefing", "Muse Briefing"), ("display", "Kindle Display"),
+                                 ("widgets", "Widgets"), ("prayer-times", "Prayer Times"),
+                                 ("settings", "Settings"), ("audit", "API Audit")):
+                page.goto(base + "/#/" + route)
+                expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+                page.wait_for_load_state("networkidle")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (route, width)
+                assert page.locator(".workspace-main").bounding_box()["width"] <= 1121, (route, width)
+                if route in ("briefing", "display", "widgets"):
+                    expect(preview.locator("img")).to_be_visible()
+                    check_preview_layout(page, width, height)
+        page.goto(base + "/#/overview")
         expect(preview.locator("img")).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
         expect(preview.locator(".preview-mobile-actions")).to_be_visible()

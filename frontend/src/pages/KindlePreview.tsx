@@ -94,7 +94,7 @@ export function KindlePreview({ token, revision = 0, onChange, initialPage = 'to
   const blocked = loading || writing || !!error
   return <section className="panel preview-card" aria-label="Interactive Kindle preview">
     <div className="section-head">
-      <div><div className="eyebrow">Device preview</div><h2 className="section-title">Your Kindle, right here</h2><p className="muted mt-1">Paperwhite 2 · 1024 × 758 · Landscape</p></div>
+      <div><h2 className="section-title">Your Kindle, right here</h2><p className="muted mt-1">Paperwhite 2 · 1024 × 758 · Landscape</p></div>
       <button type="button" className="action inline-flex items-center gap-2" disabled={loading || writing} onClick={refreshNow}><Icon name="refresh" width="16" height="16"/> Refresh</button>
     </div>
     <div className="preview-tabs" aria-label="Preview pages">

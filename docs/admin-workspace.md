@@ -7,6 +7,7 @@ The refreshed web administration uses the same landscape image and hit-region me
 ## What is new
 
 - The Overview has open-task, active-deadline and briefing counts, an interactive Kindle preview, quick links, the next active deadlines and NAS/weather checks.
+- The workspace is limited to 1120 CSS pixels. The centered Kindle preview is never wider than 560 CSS pixels, shrinks on shorter desktop screens, and fits the available width on tablets and phones. The smaller preview retains the full native image and working touch regions; narrow layouts have larger task and pagination controls below it.
 - The preview is also available at **Kindle Display**, **Widgets** and **Muse Briefing**. Select its tabs or the actual on-screen navigation buttons. Check or uncheck a task to update the shared SQLite record; the native Kindle sees changes on its next normal refresh.
 - The task and deadline lists have inline checkboxes, priority and visibility badges, filtering, existing editors and refresh controls. Deadlines also have an interactive monthly calendar.
 - Saving widget settings immediately refreshes the preview. Widget order and item limits still affect the portrait display; the native landscape layout retains its fixed regions.
@@ -51,7 +52,7 @@ If you already have a compatible Chromium installation, use `--chromium /path/to
 - Navigate Calendar, Pomodoro and Muse with the actual bottom strip. Verify pagination, enabled widgets, prayer strip and current content.
 - The browser power control must not suspend the physical device.
 - Confirm that sharing off removes the preview and that an offline/error state cannot perform stale writes.
-- Use a narrow mobile screen and keyboard navigation. Test the new task/deadline forms and monthly deadline calendar.
+- Use a narrow mobile screen and keyboard navigation. The automated smoke test also checks widths from 320px through 2560px, short desktop viewports, the frame aspect ratio and scaled touch actions. Test the new task/deadline forms and monthly deadline calendar.
 - Check normal KOReader navigation and sleep/wake; the client is unchanged.
 
 Only promote the tested branch after staging acceptance. Roll back by restoring the prior approved application commit and frontend build, then restarting that service. No database downgrade is required.
