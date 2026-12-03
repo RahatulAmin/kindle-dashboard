@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { KindlePreview } from './KindlePreview'
 import { api, errorMessage, useResource } from '../services/admin'
 
 type Briefing = { title: string; lines: string[]; updated_at: string }
@@ -16,6 +17,7 @@ type AuditRow = {
 export function BriefingPage({ token }: { token: string }) {
   const briefing = useResource<Briefing | null>('briefing')
   const [busy, setBusy] = useState(false)
+  const [revision, setRevision] = useState(0)
   const [feedback, setFeedback] = useState('')
   async function clear() {
     setBusy(true)
@@ -23,6 +25,7 @@ export function BriefingPage({ token }: { token: string }) {
     try {
       await api('briefing', { method: 'DELETE', token })
       briefing.setData(null)
+      setRevision(value => value + 1)
     } catch (reason) {
       setFeedback(errorMessage(reason))
     } finally {
@@ -30,8 +33,10 @@ export function BriefingPage({ token }: { token: string }) {
     }
   }
   return <>
-    <h1 className="page-title">Briefing</h1>
-    <section className="panel mt-5 space-y-3">
+    <h1 className="page-title">Muse Briefing</h1>
+    <p className="page-subtitle">See what your assistant last published and how it appears on the Kindle.</p>
+    <div className="overview-grid mt-5"><KindlePreview token={token} initialPage="muse" revision={revision}/><section className="panel space-y-3">
+      <div className="section-head"><h2 className="section-title">Current briefing</h2><button className="action" onClick={() => { briefing.reload(); setRevision(value => value + 1) }} disabled={busy || briefing.loading}>Refresh</button></div>
       {briefing.loading && <p role="status">Loading briefing…</p>}
       {briefing.error && <p role="alert" className="error">{briefing.error} <button onClick={briefing.reload}>Retry</button></p>}
       {feedback && <p role="alert" className="error">{feedback}</p>}
@@ -44,9 +49,9 @@ export function BriefingPage({ token }: { token: string }) {
         <ul className="space-y-1 break-words">
           {briefing.data.lines.map((line, index) => <li key={index}>{line}</li>)}
         </ul>
-        <button className="action" disabled={busy} onClick={() => void clear()}>{busy ? 'Clearing…' : 'Clear briefing'}</button>
+        <button className="action" disabled={busy} onClick={() => { if (window.confirm("Clear the currently published briefing?")) void clear() }}>{busy ? 'Clearing…' : 'Clear briefing'}</button>
       </>}
-    </section>
+    </section></div>
   </>
 }
 

@@ -15,6 +15,7 @@ from app.api.v1.assistant import router as assistant_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.dashboard import router as dashboard_router
 from app.api.v1.health import router as health_router
+from app.api.v1.preview import router as preview_router
 from app.api.v1.prayer_times import router as prayer_router
 from app.core.config import ROOT, Settings
 from app.core.logging import configure_logging, logger
@@ -70,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(kindle_router)
     app.include_router(display_router)
     app.include_router(landscape_router)
+    app.include_router(preview_router)
     app.include_router(diagnostic_router)
 
     @app.exception_handler(HTTPException)
