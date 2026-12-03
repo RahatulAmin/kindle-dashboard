@@ -370,3 +370,86 @@ def test_expanded_calendar_shows_only_upcoming_shared_deadlines(dashboard, monke
         save_preferences(db, settings)
     assert dashboard.get(FRAME, params={"page": "calendar", "ui": "2"}, headers=HEADERS).status_code == 200
     assert rendered[-1] == []
+
+
+PREVIEW = "/api/v1/kindle-preview"
+
+
+def sign_in_preview(client):
+    create_admin(client.app.state.database, "preview-admin", "synthetic-password-123")
+    response = client.post("/api/v1/auth/login", headers={"X-Kindle-Admin": "1"},
+                           json={"username": "preview-admin", "password": "synthetic-password-123"})
+    assert response.status_code == 200
+    return {"X-CSRF-Token": response.json()["data"]["csrf_token"]}
+
+
+def test_admin_preview_uses_real_renderer_and_requires_admin(dashboard):
+    path = PREVIEW + "/frame"
+    assert dashboard.get(path).status_code == 401
+    assert dashboard.get(path, headers=HEADERS).status_code == 401
+    sign_in_preview(dashboard)
+    assert dashboard.get(path, headers={"Authorization": "Bearer " + "kda_" + "a" * 43}).status_code == 401
+    for page in ("todo", "calendar", "pomodoro", "muse"):
+        response = dashboard.get(path, params={"page": page})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        preview = response.json()["data"]
+        native = dashboard.get(FRAME, params={"page": page, "ui": "2"}, headers=HEADERS).json()
+        assert (preview["width"], preview["height"]) == (1024, 758)
+        # Avoid clock-minute boundary flakiness: compare the content area except
+        # the clock/date/weather panel. There is no preview-only drawing code.
+        a, b = (image(base64.b64decode(data["png"])) for data in (preview, native))
+        assert a.crop((0, 0, 630, 758)).tobytes() == b.crop((0, 0, 630, 758)).tobytes()
+        assert [(r["action"], r["x"], r["y"], r["w"], r["h"]) for r in preview["regions"]] == [
+            (r["action"], r["x"], r["y"], r["w"], r["h"]) for r in native["regions"]]
+        assert any(r["action"] == "suspend" for r in preview["regions"])
+        assert HEADERS["access-token"] not in response.text
+        assert all("label" in region for region in tasks(preview))
+
+
+def test_admin_preview_mutations_csrf_and_cross_transport_isolation(dashboard):
+    csrf = sign_in_preview(dashboard)
+    path = PREVIEW + "/frame"
+    first = tasks(dashboard.get(path).json()["data"])[0]
+    endpoint = f"{PREVIEW}/tasks/{first['task_id']}/completion"
+    payload = {"completed": first["completed"], "capability": first["capability"]}
+    assert dashboard.put(endpoint, json=payload).status_code == 403
+    assert dashboard.put(endpoint, headers={"X-CSRF-Token": "bad"}, json=payload).status_code == 403
+    assert dashboard.put(endpoint, headers={**csrf, "Authorization": "Bearer invalid"}, json=payload).status_code == 401
+    assert write(dashboard, first).status_code == 409
+    native = tasks(dashboard.get(FRAME, params={"ui": "2"}, headers=HEADERS).json())[0]
+    assert dashboard.put(endpoint, headers=csrf, json={"completed": native["completed"], "capability": native["capability"]}).status_code == 409
+    assert dashboard.put(endpoint, headers=csrf, json=payload).status_code == 204
+    assert dashboard.put(endpoint, headers=csrf, json=payload).status_code == 204
+    assert dashboard.get(f"/api/v1/tasks/{first['task_id']}").json()["data"]["completed"] == payload["completed"]
+    current = tasks(dashboard.get(path).json()["data"])[0]
+    assert current["completed"] != first["completed"]
+    assert dashboard.put(endpoint, headers=csrf, json={"completed": current["completed"], "capability": current["capability"]}).status_code == 204
+    assert dashboard.put(endpoint, headers=csrf, json=payload).status_code == 409
+    with dashboard.app.state.database.sessions() as db:
+        save_preferences(db, Preferences(kindle_data_enabled=False))
+    assert dashboard.get(path).status_code == 404
+    assert dashboard.put(endpoint, headers=csrf, json=payload).status_code == 404
+
+
+def test_admin_preview_stale_and_hidden_tasks(dashboard, monkeypatch):
+    csrf = sign_in_preview(dashboard)
+    path = PREVIEW + "/frame"
+    first = tasks(dashboard.get(path).json()["data"])[0]
+    endpoint = f"{PREVIEW}/tasks/{first['task_id']}/completion"
+    payload = {"completed": first["completed"], "capability": first["capability"]}
+    with dashboard.app.state.database.sessions() as db:
+        db.get(Task, first["task_id"]).title = "Edited after frame generation"
+        db.commit()
+    assert dashboard.put(endpoint, headers=csrf, json=payload).status_code == 409
+    current = tasks(dashboard.get(path).json()["data"])[0]
+    assert current["label"].endswith("Edited after frame generation")
+    now = kindle_landscape.time()
+    monkeypatch.setattr(kindle_landscape, "time", lambda: now + 91)
+    payload = {"completed": current["completed"], "capability": current["capability"]}
+    assert dashboard.put(endpoint, headers=csrf, json=payload).status_code == 409
+    with dashboard.app.state.database.sessions() as db:
+        db.get(Task, first["task_id"]).kindle_visible = False
+        db.commit()
+    assert dashboard.put(endpoint, headers=csrf, json=payload).status_code == 404
+    assert all(region["task_id"] != first["task_id"] for region in tasks(dashboard.get(path).json()["data"]))

@@ -7,6 +7,10 @@ You manage the dashboard from a web page on your computer or phone. The Kindle c
 ![Example Kindle Todo dashboard with the Muse tab](docs/assistant-previews/todo-briefing.png)
 ![Example Kindle Muse briefing with sample priorities](docs/assistant-previews/muse.png)
 
+![Web administration with the interactive Kindle preview (synthetic example data)](docs/admin-previews/desktop.png)
+
+The web workspace also includes a clickable landscape preview, a monthly deadline calendar, and widget settings. [See the workspace guide](docs/admin-workspace.md).
+
 ## What can it do?
 
 - **Todo:** create, view, complete and reopen tasks. Changes appear in both the web app and on the Kindle.

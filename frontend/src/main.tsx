@@ -16,18 +16,18 @@ function subscribe(onChange: () => void) {
 }
 
 function currentPage(): Page {
-  const key = window.location.hash.slice(2)
+  const key = window.location.hash.slice(2).split('?')[0]
   return Object.hasOwn(pages, key) ? key as Page : 'overview'
 }
 
 function Content({ page, token }: { page: Page; token: string }) {
   switch (page) {
-    case 'overview': return <Overview />
+    case 'overview': return <Overview token={token} />
     case 'tasks':
-    case 'deadlines': return <Entries key={page} kind={page} token={token} />
+    case 'deadlines': return <Entries key={page} kind={page} token={token} openNew={window.location.hash.includes('?new=1')} />
     case 'settings':
     case 'widgets': return <PreferencesPage key={page} widgets={page === 'widgets'} token={token} />
-    case 'display': return <Display />
+    case 'display': return <Display token={token} />
     case 'briefing': return <BriefingPage token={token} />
     case 'audit': return <AuditHistory />
     case 'prayer-times': return <PrayerTimes token={token} />
@@ -74,9 +74,9 @@ function App() {
     }
   }
 
-  return <AdminShell page={page} account={<div className="mt-6 border-t border-slate-700 pt-4">
-    <p className="wrap-anywhere text-sm text-slate-300">{identity.username}</p>
-    <button type="button" disabled={loggingOut} className="mt-2 min-h-10 rounded border border-slate-500 px-3 text-sm" onClick={() => void logout(identity.csrf_token)}>Sign out</button>
+  return <AdminShell page={page} account={<div className="account-box">
+    <p className="account-name">{identity.username}</p>
+    <button type="button" disabled={loggingOut} className="signout" onClick={() => void logout(identity.csrf_token)}>Sign out</button>
     {logoutError && <p className="mt-2 text-sm text-red-200" role="alert">{logoutError}</p>}
   </div>}>
     <Content page={page} token={identity.csrf_token} />

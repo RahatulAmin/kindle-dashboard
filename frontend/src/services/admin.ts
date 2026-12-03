@@ -23,6 +23,10 @@ export type Weather = {
   };
 }
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) { super(message); this.name = 'ApiError' }
+}
+
 export async function api<T>(
   path: string,
   options: { method?: string; body?: unknown; token?: string; signal?: AbortSignal } = {},
@@ -41,7 +45,7 @@ export async function api<T>(
     if (response.status === 401 && !path.startsWith('auth/login')) {
       window.dispatchEvent(new Event('admin-session-expired'))
     }
-    throw new Error(result.error?.message || 'The server returned an unexpected response.')
+    throw new ApiError(result.error?.message || 'The server returned an unexpected response.', response.status)
   }
   return result.data as T
 }

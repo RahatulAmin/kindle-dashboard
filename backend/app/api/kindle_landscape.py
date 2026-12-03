@@ -76,6 +76,11 @@ def landscape_frame(request: Request, db: DB, background: BackgroundTasks, page:
                     battery: Annotated[int | None, Header(alias="percent-charged", ge=0, le=100)] = None,
                     wifi: Annotated[str | None, Header(alias="dashboard-wifi")] = None,
                     ui: Literal["1", "2"] = "1"):
+    return render_frame(request, db, background, page, number, battery, wifi, ui)
+
+
+def render_frame(request, db, background, page, number, battery=None, wifi=None, ui="2", *, admin=False):
+    """Render the same landscape frame for either authenticated transport."""
     expanded = ui == "2"
     if page == "muse" and not expanded:
         raise HTTPException(404, "Muse requires the updated landscape client.", headers=NO_CACHE)
@@ -89,7 +94,7 @@ def landscape_frame(request: Request, db: DB, background: BackgroundTasks, page:
     page_size = task_page_size(salat.enabled)
     frame_id = uuid4().hex
     expires = int(time()) + FRAME_LIFETIME
-    key = request.app.state.landscape_signing_key
+    key = signing_key(request, admin)
     regions = [
         {**asdict(tab_box(index, expanded=expanded)), "action": "navigate", "page": tab, "number": 1}
         for index, tab in enumerate(MUSE_TABS if expanded else TABS)
@@ -110,6 +115,8 @@ def landscape_frame(request: Request, db: DB, background: BackgroundTasks, page:
                 **asdict(row_box(index)), "action": "complete", "task_id": task.id,
                 "completed": not task.completed, "capability": capability(key, task, frame_id, expires),
             })
+            if admin:
+                regions[-1]["label"] = ("Reopen " if task.completed else "Complete ") + task.title
         for target, hit, _, _ in pagination_controls(page_number, page_count, salat.enabled):
             regions.append({**asdict(hit), "action": "navigate", "page": page, "number": target})
     if page == "calendar" and expanded and any(
@@ -145,15 +152,28 @@ def landscape_frame(request: Request, db: DB, background: BackgroundTasks, page:
     png = render_landscape(page, now, config.weather.name, weather, tasks,
                            page_number, page_count, battery=battery, wifi=wifi == "connected",
                            prayers=prayers, deadlines=deadlines, briefing=briefing, expanded=expanded, muse_layout=muse_layout)
-    return JSONResponse({
+    result = {
         "filename": f"landscape-{frame_id}.png", "width": WIDTH, "height": HEIGHT,
         "refresh_rate": REFRESH_SECONDS, "page": page, "number": page_number,
         "png": base64.b64encode(png).decode("ascii"), "regions": regions,
-    }, headers=NO_CACHE)
+    }
+    if admin:
+        return JSONResponse({"data": result}, headers=NO_CACHE)
+    return JSONResponse(result, headers=NO_CACHE)
+
+
+def signing_key(request, admin):
+    key = request.app.state.landscape_signing_key
+    # Preview capabilities cannot be submitted to the physical device endpoint.
+    return hmac.digest(key, b"admin-preview", "sha256") if admin else key
 
 
 @router.put("/tasks/{task_id}/completion", status_code=204)
 def set_completion(task_id: int, change: Completion, request: Request, db: DB) -> Response:
+    return apply_completion(task_id, change, request, db)
+
+
+def apply_completion(task_id, change, request, db, *, admin=False):
     # Serialize visibility, version and state checks with concurrent admin writes.
     db.connection().exec_driver_sql("BEGIN IMMEDIATE")
     if not todo_enabled(sharing(db)):
@@ -161,7 +181,7 @@ def set_completion(task_id: int, change: Completion, request: Request, db: DB) -
     task = db.get(Task, task_id)
     if task is None or not task.kindle_visible:
         raise HTTPException(404, "Task unavailable.", headers=NO_CACHE)
-    created_at, updated_at = validate_capability(request.app.state.landscape_signing_key, change, task_id)
+    created_at, updated_at = validate_capability(signing_key(request, admin), change, task_id)
     if task.created_at != created_at or (task.completed != change.completed and task.updated_at != updated_at):
         raise HTTPException(409, "Refresh the dashboard before updating this task.", headers=NO_CACHE)
     if task.completed != change.completed:
